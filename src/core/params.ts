@@ -1,0 +1,22 @@
+/** Start-up switches read from the page address; used by automated runs. */
+const query = new URLSearchParams(location.search)
+
+function number(name: string, fallback: number): number {
+  const raw = query.get(name)
+  if (raw === null) return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : fallback
+}
+
+export const PARAMS = {
+  /** Use the WebGL2 backend even where WebGPU exists. */
+  forceWebGL: query.has('webgl'),
+  /** Baked texture size in pixels; 0 picks by backend. */
+  textureSize: number('size', 0),
+  /** World seed. */
+  seed: number('seed', 2026),
+  /** Ignore saved settings and start from defaults. */
+  fresh: query.has('fresh'),
+  /** Stop the loop after this many frames; 0 runs until the page closes. */
+  quitAfter: number('quit', 0),
+}

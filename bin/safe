@@ -1,0 +1,69 @@
+#!/bin/sh
+# Run a heavy command on one CPU worker, under nice, and refuse to start when
+# the machine is already loaded. This Mac lags and overheats otherwise.
+#
+#   bin/safe npx jest src/modules/widget/scrapers/flamp
+#   bin/safe yarn build
+#   bin/safe --status              # just report the machine state
+#   bin/safe --force <command>     # start anyway (say why out loud first)
+#
+# Adds single-worker flags automatically for jest and vitest, so a bare
+# invocation cannot fork one worker per core.
+set -eu
+
+LOAD_LIMIT=${SAFE_LOAD_LIMIT:-6}
+FREE_MIN=${SAFE_FREE_MIN:-15}
+
+cores=$(sysctl -n hw.ncpu)
+load1=$(sysctl -n vm.loadavg | awk '{print $2}')
+freepct=$(memory_pressure 2>/dev/null | awk '/free percentage/{gsub("%","",$NF); print $NF}')
+[ -z "${freepct:-}" ] && freepct=100
+
+report() {
+  printf "  cores=%s  load1=%s (limit %s)  memory free=%s%% (min %s%%)\n" \
+    "$cores" "$load1" "$LOAD_LIMIT" "$freepct" "$FREE_MIN"
+}
+
+FORCE=""
+if [ "${1:-}" = "--force" ]; then FORCE="yes"; shift; fi
+
+if [ "${1:-}" = "--status" ]; then
+  report
+  exit 0
+fi
+
+[ $# -eq 0 ] && { echo "usage: bin/safe [--force] <command...>" >&2; exit 1; }
+
+report
+
+too_hot=""
+awk "BEGIN { exit !($load1 > $LOAD_LIMIT) }" && too_hot="load"
+[ "$freepct" -lt "$FREE_MIN" ] 2>/dev/null && too_hot="${too_hot:+$too_hot and }memory"
+
+if [ -n "$too_hot" ] && [ -z "$FORCE" ]; then
+  echo
+  echo "REFUSED: $too_hot already high. Wait, close something, or rerun with --force." >&2
+  echo "         Cheaper options: narrow the test path, skip the build, use --status." >&2
+  exit 2
+fi
+
+# One worker, whatever the runner.
+case " $* " in
+  *" jest "*)
+    case " $* " in
+      *--maxWorkers*|*" -w "*) ;;
+      *) set -- "$@" --maxWorkers=1 ;;
+    esac
+    ;;
+  *vitest*)
+    case " $* " in
+      *--no-file-parallelism*) ;;
+      *) set -- "$@" --no-file-parallelism ;;
+    esac
+    ;;
+esac
+
+echo "  running under nice: $*"
+echo
+
+exec nice -n 10 "$@"

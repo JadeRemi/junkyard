@@ -1,0 +1,495 @@
+import RAPIER from '@dimforge/rapier3d-compat'
+import type { Controls } from '../core/input'
+import { AIR_DENSITY, bestGear, CAR_BODY, CAR_DRIVELINE, engineTorque, GRAVITY, rpmAt, type BodySpec, type DrivelineSpec } from './engine'
+import { relax, ROAD_TYRE, slipAngle, slipRatio, tyreForce, type Surface, type TyreSpec } from './tyre'
+
+type V3 = { x: number; y: number; z: number }
+type Q = { x: number; y: number; z: number; w: number }
+
+const add = (a: V3, b: V3): V3 => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z })
+const sub = (a: V3, b: V3): V3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z })
+const mul = (a: V3, k: number): V3 => ({ x: a.x * k, y: a.y * k, z: a.z * k })
+const dot = (a: V3, b: V3): number => a.x * b.x + a.y * b.y + a.z * b.z
+const cross = (a: V3, b: V3): V3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x })
+const unit = (a: V3): V3 => mul(a, 1 / Math.max(1e-9, Math.hypot(a.x, a.y, a.z)))
+const turn = (q: Q, v: V3): V3 => {
+  const u = { x: q.x, y: q.y, z: q.z }
+  const t = mul(cross(u, v), 2)
+  return add(add(v, mul(t, q.w)), cross(u, t))
+}
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
+
+export interface AxleSpec {
+  /** Metres ahead (+) or behind (−) of the centre of mass. */
+  ahead: number
+  halfTrack: number
+  /** Spring rate at the wheel, N/m, and damper rates in bump and rebound, N·s/m. */
+  spring: number
+  bump: number
+  rebound: number
+  /** Anti-roll bar: N per metre of difference in compression between the two sides. */
+  antiRoll: number
+  /** Brake torque at one wheel at full pedal, N·m. */
+  brake: number
+  steers: boolean
+  driven: boolean
+}
+
+/** Share of the engine's torque sent to the front axle; the rest goes to the rear. */
+const FRONT_SHARE = 0.4
+
+export interface CarSpec {
+  body: BodySpec
+  driveline: DrivelineSpec
+  tyre: TyreSpec
+  /** Pitch, yaw, roll inertia about the centre of mass, kg·m². */
+  inertia: [number, number, number]
+  /** Chassis box: half extents, and its centre above the centre of mass. */
+  hull: [number, number, number]
+  hullRise: number
+  front: AxleSpec
+  rear: AxleSpec
+  /** Top mount above the centre of mass; spring free length; shortest length before the bump stop. */
+  mountRise: number
+  freeLength: number
+  shortest: number
+  wheelRadius: number
+  wheelInertia: number
+  engineInertia: number
+  /** Lift coefficient × area, m²; positive presses the car down. */
+  downforceArea: number
+  /** Largest road-wheel angle, radians, and how fast it can move, rad/s. */
+  lock: number
+  steerRate: number
+  handbrake: number
+  /** Limited-slip: torque moved to the slower wheel per rad/s of difference, and its ceiling, N·m. */
+  slipLock: number
+  slipLockMax: number
+}
+
+export const CAR: CarSpec = {
+  body: CAR_BODY,
+  driveline: CAR_DRIVELINE,
+  tyre: ROAD_TYRE,
+  inertia: [2650, 2900, 640],
+  hull: [0.9, 0.3, 2.2],
+  hullRise: 0.24,
+  front: { ahead: 1.344, halfTrack: 0.8, spring: 42000, bump: 2400, rebound: 3900, antiRoll: 15000, brake: 3100, steers: true, driven: true },
+  rear: { ahead: -1.456, halfTrack: 0.8, spring: 39000, bump: 2300, rebound: 3700, antiRoll: 12500, brake: 1750, steers: false, driven: true },
+  mountRise: 0.16,
+  freeLength: 0.38,
+  shortest: 0.2,
+  wheelRadius: CAR_DRIVELINE.wheelRadius,
+  wheelInertia: 1.4,
+  engineInertia: 0.22,
+  downforceArea: 0.55,
+  lock: 0.56,
+  steerRate: 2.6,
+  handbrake: 3400,
+  slipLock: 60,
+  slipLockMax: 900,
+}
+
+/** Grip of a good road tyre on dry asphalt against the textbook curve's 1.0. */
+export const DRY_ASPHALT: Surface = { grip: 1.11, rollingResistance: 0.012 }
+/** Dry, loose ground off the road. */
+export const EARTH: Surface = { grip: 0.62, rollingResistance: 0.045 }
+export const WET_ASPHALT: Surface = { grip: 1.11 * 0.72, rollingResistance: 0.013 }
+
+export interface Assists {
+  abs: boolean
+  traction: boolean
+  /** Steering that corrects a slide and settles the car when the wheel is let go. */
+  stability: boolean
+}
+
+export interface Wheel {
+  /** Left −1, right +1; front or rear axle. */
+  readonly side: -1 | 1
+  readonly axle: AxleSpec
+  /** Spin, rad/s, positive rolling forward; and how far it has turned, radians. */
+  spin: number
+  angle: number
+  steer: number
+  /** Spring length now, metres; free length when the wheel hangs. */
+  length: number
+  onGround: boolean
+  load: number
+  /** Slip as the tyre feels it, after its lag. */
+  kappa: number
+  alpha: number
+  /** Share of brake pressure the anti-lock lets through. */
+  release: number
+  /** Force a stopped tyre has built up to hold the car where it stands, along and across, newtons. */
+  holdAlong: number
+  holdAcross: number
+  /** Handle of the collider under the tyre, −1 in the air. */
+  ground: number
+  /** How fast the contact patch slides over the ground, m/s. */
+  slide: number
+  /** Where the tyre meets the ground. */
+  contact: V3
+}
+
+export interface Telemetry {
+  /** Forward speed, m/s. */
+  speed: number
+  rpm: number
+  /** 1.., or −1 reversing. */
+  gear: number
+  absActive: boolean
+  tractionActive: boolean
+}
+
+const RPM = 60 / (2 * Math.PI)
+const SUBSTEPS = 4
+const REVERSE_RATIO = 3.3
+
+/**
+ * The car: one rigid body carried on four sprung wheels. Each step it finds the ground under every
+ * wheel, works out spring, tyre, engine, brake and air forces, and hands them to the physics engine.
+ * Forward is −z, right is +x, up is +y in the body's own frame.
+ */
+export class Car {
+  readonly body: RAPIER.RigidBody
+  readonly wheels: Wheel[]
+  readonly telemetry: Telemetry = { speed: 0, rpm: 0, gear: 1, absActive: false, tractionActive: false }
+  assists: Assists = { abs: true, traction: true, stability: true }
+  /** With this set the gearbox changes only when asked; it still will not let the engine over-rev on a down-change. */
+  manual = false
+  surface: Surface = DRY_ASPHALT
+  /** What a given collider is made of; null leaves the default surface. */
+  surfaceOf: (collider: number) => Surface | null = () => null
+
+  private steer = 0
+  private settled = false
+  private gear = 1
+  private shifting = 0
+  private throttleCut = 1
+  private readonly ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 })
+
+  constructor(
+    private readonly world: RAPIER.World,
+    readonly spec: CarSpec,
+    position: V3,
+  ) {
+    const [pitch, yaw, roll] = spec.inertia
+    this.body = world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(position.x, position.y, position.z)
+        .setAdditionalMassProperties(spec.body.mass, { x: 0, y: 0, z: 0 }, { x: pitch, y: yaw, z: roll }, { x: 0, y: 0, z: 0, w: 1 })
+        .setCanSleep(false)
+        .setCcdEnabled(true),
+    )
+    // Rounded and slippery, and taking the lower friction of any pair: bodywork scrapes along a barrier,
+    // it does not grip it.
+    const [hx, hy, hz] = spec.hull
+    const round = 0.07
+    world.createCollider(
+      RAPIER.ColliderDesc.roundCuboid(hx - round, hy - round, hz - round, round)
+        .setTranslation(0, spec.hullRise, 0)
+        .setDensity(0)
+        .setFriction(0.12)
+        .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+        .setRestitution(0.05),
+      this.body,
+    )
+    const wheel = (axle: AxleSpec, side: -1 | 1): Wheel => ({ side, axle, spin: 0, angle: 0, steer: 0, length: spec.freeLength, onGround: false, load: 0, kappa: 0, alpha: 0, release: 1, holdAlong: 0, holdAcross: 0, ground: -1, slide: 0, contact: { x: 0, y: 0, z: 0 } })
+    this.wheels = [wheel(spec.front, -1), wheel(spec.front, 1), wheel(spec.rear, -1), wheel(spec.rear, 1)]
+  }
+
+  /** Height of the centre of mass above flat ground when the car sits still. */
+  static restHeight(spec: CarSpec): number {
+    const weight = spec.body.mass * GRAVITY
+    const wheelbase = spec.front.ahead - spec.rear.ahead
+    const frontLoad = (weight * -spec.rear.ahead) / wheelbase / 2
+    return spec.wheelRadius + spec.freeLength - frontLoad / spec.front.spring - spec.mountRise
+  }
+
+  /** Sets the car rolling straight ahead at a speed, as if it had always been going that fast. */
+  warp(speed: number): void {
+    const forward = turn(this.body.rotation(), { x: 0, y: 0, z: -1 })
+    this.body.setLinvel(mul(forward, speed), true)
+    this.body.setAngvel({ x: 0, y: 0, z: 0 }, true)
+    for (const w of this.wheels) {
+      w.spin = speed / this.spec.wheelRadius
+      w.kappa = 0
+      w.alpha = 0
+    }
+    this.gear = speed < 0 ? -1 : bestGear(this.spec.driveline, Math.max(0, speed))
+    this.shifting = 0
+  }
+
+  /** Works out this step's forces from what the driver asks. Call once before each physics step. */
+  update(asked: Controls, dt: number): void {
+    const s = this.spec
+    const body = this.body
+    const at = body.translation()
+    const rot = body.rotation()
+    const lin = body.linvel()
+    const ang = body.angvel()
+    const forward = turn(rot, { x: 0, y: 0, z: -1 })
+    const right = turn(rot, { x: 1, y: 0, z: 0 })
+    const up = turn(rot, { x: 0, y: 1, z: 0 })
+    const speed = dot(lin, forward)
+    body.resetForces(true)
+    body.resetTorques(true)
+
+    // Reverse is braking held at a standstill; in reverse the two pedals swap.
+    if (this.gear > 0 && speed < 0.6 && asked.brake > 0.1 && asked.throttle < 0.05) this.gear = -1
+    else if (this.gear < 0 && speed > -0.6 && asked.throttle > 0.1) this.gear = 1
+    const reversing = this.gear < 0
+    let throttle = reversing ? asked.brake : asked.throttle
+    const pedal = reversing ? asked.throttle : asked.brake
+
+    // Steering. A key is all or nothing, so full input must mean "as much as the tyres can use", not
+    // full lock: at speed that is a fraction of a degree. The lock offered is the angle that asks for
+    // about twice the grip there is — enough to reach the limit and feel it, never enough to throw
+    // the car — and it is reached quickly, and let go of quicker still.
+    const wheelbase = s.front.ahead - s.rear.ahead
+    const pace = Math.abs(speed)
+    const lock = Math.min(s.lock, (2 * 10.5 * wheelbase) / Math.max(pace * pace, 1) + 0.01)
+    const wanted = clamp(asked.steer, -1, 1) * lock
+    const returning = Math.abs(wanted) < Math.abs(this.steer)
+    const rate = Math.max(0.12, lock * (returning ? 9 : 5.5))
+    this.steer += clamp(wanted - this.steer, -rate * dt, rate * dt)
+
+    // Stability: what a good driver's hands do without thinking. The front wheels are turned a little
+    // further toward where the car is actually going (into a slide) and against any turning the
+    // driver did not ask for — so with the wheel let go the car straightens and stays straight.
+    let correction = 0
+    if (this.assists.stability && pace > 3 && this.wheels.some((w) => w.onGround)) {
+      const sideSpeed = dot(lin, right)
+      const slip = Math.atan2(sideSpeed, Math.max(pace, 3))
+      const turning = dot(ang, up)
+      const askedTurn = clamp((-speed * Math.tan(this.steer)) / wheelbase, -11 / Math.max(pace, 5), 11 / Math.max(pace, 5))
+      const fade = clamp((pace - 3) / 6, 0, 1)
+      // Full opposite lock is allowed when the slide is big enough to need it.
+      correction = clamp((slip * 1.0 + (turning - askedTurn) * 0.16) * fade * Math.sign(speed || 1), -0.32, 0.32)
+    }
+    const tan = Math.tan(clamp(this.steer + correction, -s.lock, s.lock))
+
+    // Engine and gearbox, with the clutch taken as locked above idle.
+    const driven = this.wheels.filter((w) => w.axle.driven)
+    const drivenSpin = driven.reduce((sum, w) => sum + w.spin, 0) / driven.length
+    const d = s.driveline
+    const ratio = (reversing ? -REVERSE_RATIO : d.gears[this.gear - 1]) * d.finalDrive
+    const rpm = Math.max(d.engine.idle + throttle * 1400 * Math.max(0, 1 - Math.abs(speed) / 6), Math.abs(drivenSpin * ratio) * RPM)
+    if (this.shifting > 0) this.shifting -= dt
+    else if (!reversing && !this.manual) {
+      const road = Math.max(0, speed)
+      // Judged on road speed, so wheelspin cannot talk the gearbox into a taller gear.
+      if (rpmAt(d, this.gear, road) > 6750 && this.gear < d.gears.length) this.shift(this.gear + 1)
+      else if (this.gear > 1) {
+        const lower = rpmAt(d, this.gear - 1, road)
+        if ((rpm < 2500 && lower < 5600) || (throttle > 0.9 && lower < 5900 && rpm < 4600)) this.shift(this.gear - 1)
+      }
+    }
+
+    // Traction control eases the throttle while a driven tyre spins well past its grip peak.
+    // Judged on how much faster the tread runs than the road, over a speed floor of its own: at a
+    // crawl a little wheelspin is a large slip ratio, and cutting the throttle for it kills the launch.
+    const excess = Math.max(...driven.map((w) => (w.onGround ? Math.abs(w.spin * s.wheelRadius - speed) / Math.max(Math.abs(speed), 4) : 0)))
+    // Tighter once the car is moving: wheelspin at speed is what turns a straight into a slide.
+    const free = pace > 18 ? 0.085 : 0.12
+    const allowed = clamp(1 - (excess - free) / 0.14, 0.05, 1)
+    const tractionActive = this.assists.traction && allowed < 0.98 && throttle > 0.05
+    this.throttleCut += (allowed - this.throttleCut) * Math.min(1, 24 * dt)
+    throttle *= this.assists.traction ? this.throttleCut : 1
+    // Below idle the clutch is slipping: it can pass the engine's push but not its drag.
+    const coupled = Math.abs(drivenSpin * ratio) * RPM >= d.engine.idle
+    const turning = this.shifting > 0 ? engineTorque(d.engine, rpm, 0) * 0.3 : engineTorque(d.engine, rpm, throttle)
+    const crank = coupled ? turning : Math.max(0, turning)
+    const shaftTorque = crank * ratio * (crank > 0 ? d.efficiency : 1)
+    // All four wheels are driven. Each axle gets its share, and with traction control on, no more
+    // than its tyres can pass on — their grip times the load on them. Torque beyond that would only
+    // spin them, and a spinning tyre has no sideways grip left to keep the car in line.
+    const axleTorque = new Map<AxleSpec, number>()
+    for (const axle of [s.front, s.rear]) {
+      let torque = shaftTorque * (axle === s.front ? FRONT_SHARE : 1 - FRONT_SHARE)
+      if (this.assists.traction) {
+        let most = 0
+        for (const w of this.wheels) if (w.axle === axle) most += (this.surfaceOf(w.ground) ?? this.surface).grip * Math.max(w.load, 500) * s.wheelRadius
+        const cap = most * 0.97
+        if (Math.abs(torque) > cap) torque = Math.sign(torque) * cap
+      }
+      axleTorque.set(axle, torque)
+    }
+    const geared = s.wheelInertia + (s.engineInertia * ratio * ratio) / driven.length
+
+    // Ground under each wheel, and the spring and damper force it gives.
+    const reach = s.freeLength + s.wheelRadius
+    const down = mul(up, -1)
+    const mounts: V3[] = []
+    const normals: V3[] = []
+    const springs: number[] = []
+    const squeezed: number[] = []
+    this.wheels.forEach((w, i) => {
+      const mount = add(at, add(add(mul(right, w.side * w.axle.halfTrack), mul(up, s.mountRise)), mul(forward, w.axle.ahead)))
+      mounts[i] = mount
+      this.ray.origin = mount
+      this.ray.dir = down
+      const hit = this.world.castRayAndGetNormal(this.ray, reach, true, undefined, undefined, undefined, body)
+      const before = this.settled ? w.length : Math.max(0.02, (hit?.timeOfImpact ?? reach) - s.wheelRadius)
+      if (!hit) {
+        w.onGround = false
+        w.ground = -1
+        w.length = s.freeLength
+        springs[i] = 0
+        squeezed[i] = 0
+        normals[i] = up
+        return
+      }
+      w.onGround = true
+      w.ground = hit.collider.handle
+      w.length = Math.max(0.02, hit.timeOfImpact - s.wheelRadius)
+      normals[i] = hit.normal
+      const squeeze = s.freeLength - w.length
+      const closing = (before - w.length) / dt
+      const damper = closing * (closing > 0 ? w.axle.bump : w.axle.rebound)
+      const stop = Math.max(0, s.shortest - w.length) * w.axle.spring * 9
+      squeezed[i] = squeeze
+      springs[i] = Math.max(0, squeeze * w.axle.spring + damper + stop)
+    })
+    for (const pair of [
+      [0, 1],
+      [2, 3],
+    ]) {
+      const [l, r] = pair
+      if (!this.wheels[l].onGround && !this.wheels[r].onGround) continue
+      const bar = (squeezed[l] - squeezed[r]) * this.wheels[l].axle.antiRoll
+      springs[l] = Math.max(0, springs[l] + bar)
+      springs[r] = Math.max(0, springs[r] - bar)
+    }
+
+    // Tyres and wheel spin.
+    let absActive = false
+    const h = dt / SUBSTEPS
+    const radius = s.wheelRadius
+    this.wheels.forEach((w, i) => {
+      const axle = w.axle
+      // Ackermann: the inner wheel turns tighter than the outer.
+      w.steer = axle.steers && Math.abs(tan) > 1e-6 ? Math.atan((wheelbase * tan) / (wheelbase + w.side * axle.halfTrack * tan * -1)) : 0
+      const other = this.wheels[i ^ 1]
+      let drive = 0
+      if (axle.driven) drive = (axleTorque.get(axle) ?? 0) / 2 + clamp((other.spin - w.spin) * s.slipLock, -s.slipLockMax, s.slipLockMax)
+      const inertia = axle.driven ? geared : s.wheelInertia
+
+      const easing = this.assists.abs && w.onGround && Math.abs(speed) > 2.5 && pedal > 0.05 ? clamp(1 - (-w.kappa - 0.095) / 0.06, 0.05, 1) : 1
+      if (easing < 0.98) absActive = true
+      w.release += (easing - w.release) * Math.min(1, 40 * dt)
+      const braking = pedal * axle.brake * (this.assists.abs ? w.release : 1) + (asked.handbrake && !axle.steers ? s.handbrake : 0)
+
+      w.load = springs[i]
+      if (!w.onGround || w.load <= 0) {
+        w.load = 0
+        w.kappa = 0
+        w.alpha = 0
+        w.slide = 0
+        w.spin += (drive / inertia) * dt
+        const loss = (braking / inertia) * dt
+        w.spin = Math.abs(w.spin) <= loss ? 0 : w.spin - Math.sign(w.spin) * loss
+        w.angle += w.spin * dt
+        return
+      }
+
+      const n = normals[i]
+      const contact = add(mounts[i], mul(down, w.length + radius))
+      const hub = add(lin, cross(ang, sub(contact, at)))
+      const aim = add(mul(forward, Math.cos(w.steer)), mul(right, Math.sin(w.steer)))
+      const heading = unit(sub(aim, mul(n, dot(aim, n))))
+      const sideways = cross(heading, n)
+      const along = dot(hub, heading)
+      const across = dot(hub, sideways)
+
+      let fx = 0
+      let fy = 0
+      const surface = this.surfaceOf(w.ground) ?? this.surface
+      const rolling = surface.rollingResistance * w.load * radius
+      for (let k = 0; k < SUBSTEPS; k++) {
+        w.kappa = relax(w.kappa, slipRatio(w.spin * radius, along), along, s.tyre.relaxationLong, h)
+        w.alpha = relax(w.alpha, slipAngle(along, across), along, s.tyre.relaxationLat, h)
+        const f = tyreForce(s.tyre, surface, w.load, w.kappa, w.alpha)
+        // Engine first, then the tyre's reaction. The tyre can drag the wheel back to rolling speed but
+        // not through it within one sub-step — a limit on the tyre's pull only: the engine must always
+        // be free to push a wheel past rolling speed, or a wheel sitting exactly at it never drives.
+        const pushed = w.spin + (drive / inertia) * h
+        let spin = pushed - ((f.fx * radius) / inertia) * h
+        if ((pushed * radius - along) * (spin * radius - along) < 0) spin = along / radius
+        const loss = ((braking + rolling) / inertia) * h
+        spin = Math.abs(spin) <= loss ? 0 : spin - Math.sign(spin) * loss
+        w.spin = spin
+        fx += f.fx
+        fy += f.fy
+      }
+      fx /= SUBSTEPS
+      fy /= SUBSTEPS
+      // A tyre that is barely moving does not slip, it sticks: below walking pace the slip curves
+      // give way to static friction, which builds up whatever force keeps the contact patch still
+      // (a damper on its creep plus a memory of the force that has been needed), up to the grip limit.
+      const carried = w.load / GRAVITY
+      const limit = surface.grip * w.load
+      w.slide = Math.hypot(w.spin * radius - along, across)
+      w.contact = contact
+      const still = 1 - clamp((Math.hypot(along, across) - 0.4) / 1.1, 0, 1)
+      if (still > 0) {
+        w.holdAcross = clamp(w.holdAcross - (carried * across * 0.12) / dt, -limit, limit)
+        const stickAcross = clamp(w.holdAcross - (carried * across * 0.5) / dt, -limit, limit)
+        fy = fy * (1 - still) + stickAcross * still
+        if (w.spin === 0) {
+          w.holdAlong = clamp(w.holdAlong - (carried * along * 0.12) / dt, -limit, limit)
+          const stickAlong = clamp(w.holdAlong - (carried * along * 0.5) / dt, -limit, limit)
+          fx = fx * (1 - still) + stickAlong * still
+        } else w.holdAlong = 0
+      } else {
+        w.holdAcross = 0
+        w.holdAlong = 0
+      }
+      w.angle += w.spin * dt
+      body.addForceAtPoint(add(add(mul(heading, fx), mul(sideways, fy)), mul(n, w.load)), contact, true)
+    })
+
+    this.settled = true
+
+    // Air: drag against the motion, and the body pressed down as speed rises.
+    const fast = Math.hypot(lin.x, lin.y, lin.z)
+    const air = add(mul(lin, -0.5 * AIR_DENSITY * s.body.dragArea * fast), mul(up, -0.5 * AIR_DENSITY * s.downforceArea * speed * speed))
+    body.addForceAtPoint(air, at, true)
+
+    this.telemetry.speed = speed
+    this.telemetry.rpm = Math.min(rpm, d.engine.redline)
+    this.telemetry.gear = this.gear
+    this.telemetry.absActive = absActive
+    this.telemetry.tractionActive = tractionActive
+  }
+
+  /** Asks for the next gear up (+1) or down (−1). Refused in reverse, mid-change, or if it would over-rev the engine. */
+  shiftBy(step: 1 | -1): boolean {
+    const d = this.spec.driveline
+    const wanted = this.gear + step
+    if (this.gear < 0 || this.shifting > 0 || wanted < 1 || wanted > d.gears.length) return false
+    if (step < 0 && rpmAt(d, wanted, Math.max(0, this.telemetry.speed)) > d.engine.redline) return false
+    this.shift(wanted)
+    return true
+  }
+
+  private shift(gear: number): void {
+    this.gear = gear
+    this.shifting = 0.14
+  }
+}
+
+/** A physics world with gravity and a step length; `tilt` leans gravity to stand in for a slope along z. */
+export { RAPIER }
+
+export async function createWorld(step: number, gravity: V3 = { x: 0, y: -GRAVITY, z: 0 }): Promise<RAPIER.World> {
+  await RAPIER.init()
+  const world = new RAPIER.World(gravity)
+  world.timestep = step
+  return world
+}
+
+/** A level slab to drive on, its top at y = 0. */
+export function addGround(world: RAPIER.World, halfSize = 6000): RAPIER.Collider {
+  return world.createCollider(RAPIER.ColliderDesc.cuboid(halfSize, 0.5, halfSize).setTranslation(0, -0.5, 0).setFriction(0.6))
+}

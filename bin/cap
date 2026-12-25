@@ -1,0 +1,54 @@
+#!/usr/bin/perl
+# Run a command with a time limit that holds for everything it starts.
+#
+#   bin/cap SECONDS command [args…]
+#
+# The command runs in its own process group. On timeout (or Ctrl-C / TERM to
+# cap) the whole group gets TERM, then KILL 5 s later — so `npx` → `node` →
+# workers all go, not just the first process. Exit code: the command's, or 124
+# on timeout (as GNU `timeout`, which macOS lacks).
+use strict;
+use warnings;
+use POSIX ();
+
+my $secs = shift @ARGV;
+die "usage: bin/cap SECONDS command [args…]\n" unless defined $secs && $secs =~ /^\d+$/ && @ARGV;
+
+my $pid = fork // die "cap: fork: $!\n";
+
+if ($pid == 0) {
+  setpgrp(0, 0);
+  exec { $ARGV[0] } @ARGV or do { print STDERR "cap: exec $ARGV[0]: $!\n"; POSIX::_exit(127) };
+}
+
+my $timedOut = 0;
+my $stopping = 0;
+
+my $stop = sub {
+  return if $stopping++;
+  kill 'TERM', -$pid;
+  for (1 .. 50) {
+    return unless kill 0, -$pid;
+    select(undef, undef, undef, 0.1);
+  }
+  print STDERR "cap: still running after TERM, sending KILL\n";
+  kill 'KILL', -$pid;
+};
+
+$SIG{ALRM} = sub { $timedOut = 1; print STDERR "cap: timed out after ${secs}s, stopping @ARGV\n"; $stop->() };
+$SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { $stop->() };
+
+alarm $secs;
+my $status;
+while (1) {
+  my $done = waitpid($pid, 0);
+  if ($done == $pid) { $status = $?; last }
+  last if $done == -1;
+}
+alarm 0;
+
+# The leader is gone; anything it left behind in its group goes too.
+$stop->() if !$stopping && kill 0, -$pid;
+
+exit 124 if $timedOut;
+exit(($status // 0) & 127 ? 128 + ($status & 127) : ($status // 0) >> 8);

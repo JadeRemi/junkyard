@@ -1,0 +1,151 @@
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { color, time } from 'three/tsl'
+import {
+  BoxGeometry,
+  CircleGeometry,
+  CylinderGeometry,
+  Euler,
+  InstancedMesh,
+  Matrix4,
+  MeshStandardNodeMaterial,
+  Quaternion,
+  SphereGeometry,
+  TorusGeometry,
+  Vector3,
+  type BufferGeometry,
+  type Material,
+  type Scene,
+} from 'three/webgpu'
+import type { MaterialSet } from '../render/materials/procedural/bake'
+import { worn } from '../vehicle/paint'
+import type { Drone, DroneKind, Fleet } from './fleet'
+
+type Part = 'hull' | 'dark' | 'disc' | 'beacon' | 'eye'
+
+/** Collects shapes, each already moved into place, into one geometry per material. */
+class Kit {
+  private readonly parts: Record<Part, BufferGeometry[]> = { hull: [], dark: [], disc: [], beacon: [], eye: [] }
+
+  put(part: Part, geometry: BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): void {
+    const g = geometry.index ? geometry.toNonIndexed() : geometry.clone()
+    g.applyMatrix4(new Matrix4().compose(new Vector3(x, y, z), new Quaternion().setFromEuler(new Euler(rx, ry, rz)), new Vector3(1, 1, 1)))
+    this.parts[part].push(g)
+  }
+
+  merged(part: Part): BufferGeometry | null {
+    return this.parts[part].length > 0 ? mergeGeometries(this.parts[part]) : null
+  }
+}
+
+/** A scout: a slim pod on four ducted rotors, a sensor ball under the nose, skids, an aerial. */
+function scout(): Kit {
+  const kit = new Kit()
+  const pod = new CylinderGeometry(0.17, 0.2, 0.72, 8)
+  kit.put('hull', pod, 0, 0, 0, Math.PI / 2, 0, Math.PI / 8)
+  kit.put('hull', new BoxGeometry(0.2, 0.07, 0.34), 0, 0.15, 0.06)
+  kit.put('dark', new BoxGeometry(0.26, 0.05, 0.2), 0, -0.19, 0.12)
+  kit.put('eye', new SphereGeometry(0.085, 14, 10), 0, -0.14, -0.3)
+  kit.put('dark', new CylinderGeometry(0.1, 0.1, 0.05, 12), 0, -0.1, -0.3)
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const x = sx * 0.44
+      const z = sz * 0.4
+      const arm = new BoxGeometry(0.5, 0.05, 0.07)
+      kit.put('dark', arm, x * 0.5, 0.02, z * 0.5, 0, Math.atan2(-z, x), 0)
+      kit.put('hull', new TorusGeometry(0.25, 0.028, 8, 22), x, 0.05, z, Math.PI / 2)
+      kit.put('dark', new CylinderGeometry(0.045, 0.045, 0.09, 10), x, 0.04, z)
+      kit.put('disc', new CircleGeometry(0.235, 20), x, 0.07, z, -Math.PI / 2)
+      for (const a of [0, Math.PI / 2]) kit.put('dark', new BoxGeometry(0.5, 0.012, 0.022), x, 0.03, z, 0, a, 0)
+    }
+    kit.put('dark', new BoxGeometry(0.03, 0.03, 0.62), sx * 0.2, -0.27, 0)
+    for (const z of [-0.2, 0.2]) kit.put('dark', new BoxGeometry(0.03, 0.13, 0.03), sx * 0.19, -0.21, z)
+    kit.put('beacon', new BoxGeometry(0.035, 0.035, 0.035), sx * 0.69, 0.06, 0.4)
+  }
+  kit.put('dark', new BoxGeometry(0.012, 0.3, 0.012), 0.06, 0.32, 0.2)
+  kit.put('beacon', new BoxGeometry(0.03, 0.03, 0.03), 0, 0.2, 0.2)
+  return kit
+}
+
+/** A hauler: a long spine on six rotors with a caged load slung underneath. */
+function hauler(): Kit {
+  const kit = new Kit()
+  kit.put('hull', new BoxGeometry(0.62, 0.3, 2.3), 0, 0, 0)
+  kit.put('hull', new BoxGeometry(0.44, 0.2, 0.5), 0, 0.22, -0.7)
+  kit.put('eye', new SphereGeometry(0.11, 14, 10), 0, -0.06, -1.2)
+  for (const sx of [-1, 1]) {
+    for (const z of [-0.95, 0, 0.95]) {
+      const x = sx * 1.05
+      kit.put('dark', new BoxGeometry(0.9, 0.08, 0.1), sx * 0.62, 0.05, z)
+      kit.put('hull', new TorusGeometry(0.46, 0.045, 8, 26), x, 0.1, z, Math.PI / 2)
+      kit.put('dark', new CylinderGeometry(0.07, 0.07, 0.14, 10), x, 0.08, z)
+      kit.put('disc', new CircleGeometry(0.44, 24), x, 0.13, z, -Math.PI / 2)
+      for (const a of [0, Math.PI / 2]) kit.put('dark', new BoxGeometry(0.92, 0.016, 0.03), x, 0.06, z, 0, a, 0)
+    }
+    kit.put('beacon', new BoxGeometry(0.05, 0.05, 0.05), sx * 1.52, 0.12, 0.95)
+    // The cage and what is in it.
+    for (const z of [-0.7, 0.7]) kit.put('dark', new BoxGeometry(0.04, 0.75, 0.04), sx * 0.42, -0.52, z)
+    kit.put('dark', new BoxGeometry(0.04, 0.04, 1.44), sx * 0.42, -0.9, 0)
+  }
+  kit.put('hull', new BoxGeometry(0.72, 0.62, 1.2), 0, -0.56, 0)
+  kit.put('dark', new BoxGeometry(0.88, 0.04, 1.44), 0, -0.9, 0)
+  kit.put('beacon', new BoxGeometry(0.05, 0.05, 0.05), 0, 0.34, 0.9)
+  return kit
+}
+
+/** Draws the whole fleet: one instanced mesh per material per kind of drone, however many there are. */
+export class FleetRig {
+  private readonly sets = new Map<DroneKind, { meshes: InstancedMesh[]; drones: Drone[] }>()
+  private readonly matrix = new Matrix4()
+  private readonly turn = new Quaternion()
+  private readonly lean = new Euler(0, 0, 0, 'YXZ')
+  private readonly at = new Vector3()
+  private readonly one = new Vector3(1, 1, 1)
+
+  constructor(scene: Scene, fleet: Fleet, grime: MaterialSet) {
+    const hull = worn(0x4a5148, grime, 0.6, 0.35, 0.8)
+    const dark = worn(0x101112, grime, 0.78, 0.2, 0.7)
+    const disc = new MeshStandardNodeMaterial({ color: 0x0b0b0b, roughness: 0.9, transparent: true, opacity: 0.22, depthWrite: false, side: 2 })
+    const eye = new MeshStandardNodeMaterial({ color: 0x0a0a0a, roughness: 0.15, emissive: 0xd9a441, emissiveIntensity: 1.6 })
+    // Beacons blink together, a short flash each second and a half.
+    const beacon = new MeshStandardNodeMaterial({ color: 0x1a0505 })
+    beacon.emissiveNode = color(0xff2a14).mul(time.mul(0.66).fract().lessThan(0.12).select(9, 0.25))
+    const materials: Record<Part, Material> = { hull, dark, disc, beacon, eye }
+
+    for (const [kind, kit] of [
+      ['scout', scout()],
+      ['hauler', hauler()],
+    ] as Array<[DroneKind, Kit]>) {
+      const drones = fleet.drones.filter((d) => d.kind === kind)
+      const meshes: InstancedMesh[] = []
+      for (const part of Object.keys(materials) as Part[]) {
+        const geometry = kit.merged(part)
+        if (!geometry || drones.length === 0) continue
+        const mesh = new InstancedMesh(geometry, materials[part], drones.length)
+        mesh.castShadow = part !== 'disc'
+        mesh.frustumCulled = false
+        meshes.push(mesh)
+        scene.add(mesh)
+      }
+      this.sets.set(kind, { meshes, drones })
+    }
+  }
+
+  set visible(visible: boolean) {
+    for (const set of this.sets.values()) for (const mesh of set.meshes) mesh.visible = visible
+  }
+
+  /** Copies every drone's place and lean onto its instances. */
+  update(): void {
+    for (const { meshes, drones } of this.sets.values()) {
+      drones.forEach((d, i) => {
+        const s = d.state
+        // Nose down when pushing forward, leaning into the turn; the model faces −z as built.
+        this.lean.set(-s.pitch, -s.yaw, -s.roll)
+        this.turn.setFromEuler(this.lean)
+        this.matrix.compose(this.at.set(s.x, s.y, s.z), this.turn, this.one)
+        for (const mesh of meshes) mesh.setMatrixAt(i, this.matrix)
+      })
+      for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true
+    }
+  }
+}
