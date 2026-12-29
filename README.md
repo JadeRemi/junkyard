@@ -36,6 +36,13 @@ saved options.
 
 A gamepad works too: triggers, left stick, A for the handbrake.
 
+## Online
+
+Repository: https://github.com/JadeRemi/junkyard
+
+A push to `main` runs `.github/workflows/pages.yml`: type-check, lint, the logic specs, build, and publish to
+GitHub Pages at https://jaderemi.github.io/junkyard/.
+
 ## Build
 
 ```
