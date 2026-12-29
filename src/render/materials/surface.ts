@@ -1,4 +1,4 @@
-import { abs, attribute, dFdx, dFdy, exp, float, fract, inverseSqrt, max, min, mix, mx_noise_float, normalMap, normalViewGeometry, normalWorldGeometry, positionView, positionViewDirection, positionWorld, smoothstep, sqrt, step, texture, uniform, uv, vec2, vec3 } from 'three/tsl'
+import { abs, attribute, mx_cell_noise_float, dFdx, dFdy, exp, float, fract, inverseSqrt, max, min, mix, mx_noise_float, normalMap, normalViewGeometry, normalWorldGeometry, positionView, positionViewDirection, positionWorld, smoothstep, sqrt, step, texture, uniform, uv, vec2, vec3 } from 'three/tsl'
 import { MeshStandardNodeMaterial, type Node } from 'three/webgpu'
 import type { MaterialSet } from './procedural/bake'
 import type { F, V2, V3 } from './procedural/noise'
@@ -13,19 +13,30 @@ export const surfaceWeather = {
 
 const sat = (x: F): F => x.clamp(0, 1)
 
-interface Shading {
+export interface Shading {
   albedo: V3
   roughness: F
   /** Extra standing-water level from the shape of the thing, 0..1. */
   basin: F
+  /** How much of the tile's own relief is left: 1 where not given, 0 where the thing shows another surface altogether. */
+  relief?: F
 }
 
-interface Context {
+export interface Context {
   /** Mesh UV, metres. */
   metres: V2
   /** The tile's own height at this point, 0..1. */
   height: F
 }
+
+/**
+ * How much every surface in the game is asked to do, decided once before any of them is made. `full` is
+ * everything below. `lean` is for the low quality setting and for the fallback renderer: the tile is read
+ * once where `full` reads it eight times — no relief drawn into it, no copy laid over it, no larger copy
+ * for distance, no grain close to — which is most of what a surface costs, for a picture that is the same
+ * from the driver's seat at speed and plainer when stopped beside a wall.
+ */
+export const surfaceDetail: { level: 'full' | 'lean' } = { level: 'full' }
 
 export interface SurfaceOptions {
   /** How much the material drinks: concrete darkens a lot when wet, bitumen hardly at all. */
@@ -36,10 +47,56 @@ export interface SurfaceOptions {
    * with no grid of their own: a shifted copy of boards or window bays would not line up.
    */
   scatter?: boolean
+  /**
+   * For a tile made of equal modules — panels, window bays — how many there are along its side. Each module on the
+   * wall then shows one of the tile's modules chosen for that place, not the one the plain repeat would put
+   * there: the same few panels, but never again in the same order, so the eye finds no pattern to follow. The
+   * change falls on the joints between modules, where there is a line already.
+   */
+  modules?: number
+  /** As `modules`, for a tile made of strips lying along u — boards: how many there are up the tile. */
+  strips?: number
+  /** How far the copy `scatter` lays over the tile is shifted, in tiles. For a tile with level seams, a whole number of them up. */
+  scatterBy?: [number, number]
   /** How deep the tile's relief is drawn, metres. Larger than life on purpose: at life size it would not read. */
   depth?: number
   /** Changes made to the tile by the thing it is on, before the weather. */
   overlay?: (shading: Shading, context: Context) => Shading
+}
+
+/**
+ * Moss on concrete nobody has cleaned in twenty years. It keeps to the damp parts of the city — whole
+ * quarters have none — and there to what the sun does not reach: thick on faces turned from it and on
+ * ledges, in streaks running down below them, and in the lows of the surface before its highs.
+ */
+export function mossy(shading: Shading, context: Context): Shading {
+  const p = positionWorld
+  const damp = smoothstep(0.3, 0.55, mx_noise_float(p.mul(0.011)).mul(0.5).add(0.5))
+  const streaks = mx_noise_float(p.mul(vec3(1.1, 0.22, 1.1))).mul(0.5).add(0.5)
+  const patches = mx_noise_float(p.mul(4.7)).mul(0.5).add(0.5)
+  const shaded = normalWorldGeometry.dot(vec3(-0.5, 0, -0.86)).mul(0.5).add(0.5)
+  const ledge = sat(normalWorldGeometry.y)
+  const lows = float(1).sub(context.height)
+  const wants = streaks.mul(0.5).add(patches.mul(0.22)).add(lows.mul(0.16)).add(shaded.mul(0.2)).add(ledge.mul(0.16))
+  const amount = smoothstep(0.66, 0.8, wants).mul(damp)
+  const moss = mix(vec3(0.03, 0.045, 0.014), vec3(0.085, 0.1, 0.03), mx_noise_float(p.mul(19)).mul(0.5).add(0.5))
+  // Fallen leaves on what is level: in drifts where the wind drops them, each leaf its own brown, none where it is swept bare.
+  const q = p.xz.mul(8.5)
+  const cell = vec3(q.x.floor(), 0, q.y.floor())
+  const tone = mx_cell_noise_float(cell)
+  const middle = vec2(mx_cell_noise_float(cell.add(vec3(13, 0, 7))), mx_cell_noise_float(cell.add(vec3(3, 0, 29)))).sub(0.5).mul(0.5).add(0.5)
+  const off = fract(q).sub(middle)
+  // Longer one way than the other, and each turned its own way.
+  const turned = vec2(off.x.add(off.y.mul(tone.sub(0.5))), off.y.mul(2.1))
+  const drift = smoothstep(0.5, 0.78, mx_noise_float(p.mul(vec3(0.09, 0, 0.09))).mul(0.5).add(mx_noise_float(p.mul(vec3(0.6, 0, 0.6))).mul(0.2)).add(0.5))
+  const lies = smoothstep(0.2, 0.34, turned.length()).oneMinus().mul(step(tone, drift.mul(0.9))).mul(smoothstep(0.9, 0.98, normalWorldGeometry.y)).mul(damp.mul(0.7).add(0.3))
+  const dead = mix(vec3(0.16, 0.1, 0.04), vec3(0.3, 0.21, 0.07), mx_cell_noise_float(cell.add(vec3(41, 0, 17))))
+  return {
+    ...shading,
+    albedo: mix(mix(shading.albedo, moss, amount.mul(0.88)), dead, lies),
+    roughness: mix(mix(shading.roughness, 0.97, amount), 0.8, lies),
+    relief: mix(shading.relief ?? float(1), 0.55, max(amount, lies)),
+  }
 }
 
 /** A lit material over a baked tile. Mesh UVs are in metres. */
@@ -69,10 +126,14 @@ export function surfaceMaterial(set: MaterialSet, options: SurfaceOptions = {}):
   const relief = options.depth ?? 0.07
   const close = float(1).sub(smoothstep(5, 30, distance))
   // Two steps: read the height, step to where the sight line would be at that height, read again.
-  const first = texture(set.colour, flatUv.div(set.tileMetres)).a
-  const guess = flatUv.sub(slant.mul(float(1).sub(first)).mul(relief).mul(close))
-  const second = texture(set.colour, guess.div(set.tileMetres)).a
-  const metres = flatUv.sub(slant.mul(float(1).sub(first.add(second).mul(0.5))).mul(relief).mul(close))
+  const lean = surfaceDetail.level === 'lean'
+  let metres: Node<'vec2'> = flatUv
+  if (!lean) {
+    const first = texture(set.colour, flatUv.div(set.tileMetres)).a
+    const guess = flatUv.sub(slant.mul(float(1).sub(first)).mul(relief).mul(close))
+    const second = texture(set.colour, guess.div(set.tileMetres)).a
+    metres = flatUv.sub(slant.mul(float(1).sub(first.add(second).mul(0.5))).mul(relief).mul(close))
+  }
 
   // Sharpness. Mip-mapping blurs a little early on surfaces seen at a slant; the bias takes it back.
   const sharp = float(-0.65)
@@ -80,13 +141,36 @@ export function surfaceMaterial(set: MaterialSet, options: SurfaceOptions = {}):
     colour: texture(set.colour, at).bias(sharp),
     detail: texture(set.detail, at).bias(sharp),
   })
-  const at = metres.div(set.tileMetres)
+  let at: Node<'vec2'> = metres.div(set.tileMetres)
   let { colour, detail } = read(at)
-  if (options.scatter) {
+  if ((options.modules && options.modules > 1) || (options.strips && options.strips > 1)) {
+    // Read with the slopes of the plain repeat: where the place read jumps from one module to another its own
+    // slopes are meaningless, and a blurred line would be drawn along every joint.
+    const dx = dFdx(at).mul(0.64)
+    const dy = dFdy(at).mul(0.64)
+    if (options.modules && options.modules > 1) {
+      const n = options.modules
+      const module = flatUv.div(set.tileMetres / n).floor()
+      const pick = vec2(mx_cell_noise_float(module.add(vec2(3.7, 9.1))), mx_cell_noise_float(module.add(vec2(41.3, 17.9)))).mul(n).floor()
+      at = metres.div(set.tileMetres / n).sub(module).add(pick).div(n)
+    } else {
+      // Strips — boards: each board on the wall is one of the tile's boards, chosen for that place, and slid along
+      // its own length by a chance amount. No board is beside the neighbours it has in the tile, nor level with them.
+      const n = options.strips!
+      const strip = flatUv.y.div(set.tileMetres / n).floor()
+      const pick = mx_cell_noise_float(vec2(strip.add(5.3), 2.7)).mul(n).floor()
+      const slide = mx_cell_noise_float(vec2(strip.add(19.1), 8.9))
+      at = vec2(at.x.add(slide), metres.y.div(set.tileMetres / n).sub(strip).add(pick).div(n))
+    }
+    colour = texture(set.colour, at).grad(dx, dy)
+    detail = texture(set.detail, at).grad(dx, dy)
+  }
+  if (options.scatter && !lean) {
     // The tile laid over itself, shifted. One or the other shows, never a blend of the two — a blend
     // of two different patterns is a blur — and the edge between them follows the surface's own
     // relief, so it hides along stones and cracks.
-    const other = read(at.add(vec2(0.37, 0.61)))
+    const shift = options.scatterBy ?? [0.37, 0.61]
+    const other = read(at.add(vec2(shift[0], shift[1])))
     const field = mx_noise_float(positionWorld.xz.mul(0.09)).add(mx_noise_float(positionWorld.xz.mul(0.31)).mul(0.5))
     const pick = smoothstep(-0.015, 0.015, field.add(other.colour.a.sub(colour.a).mul(0.35)))
     colour = mix(colour, other.colour, pick)
@@ -96,10 +180,12 @@ export function surfaceMaterial(set: MaterialSet, options: SurfaceOptions = {}):
   // smaller than a pixel and averages to a flat tone. So further away the same tile is read several
   // times larger and takes over — the eye gets grain at every range, and the repeat is broken twice.
   const spread = options.scatter ? 5.3 : 3
-  const wide = read((options.scatter ? vec2(metres.y, metres.x.negate()) : metres).div(set.tileMetres * spread).add(vec2(0.19, 0.43)))
-  const away = smoothstep(6, 34, distance).mul(0.82)
-  colour = mix(colour, wide.colour, away)
-  detail = mix(detail, wide.detail, away)
+  if (!lean) {
+    const wide = read((options.scatter ? vec2(metres.y, metres.x.negate()) : metres).div(set.tileMetres * spread).add(vec2(0.19, 0.43)))
+    const away = smoothstep(6, 34, distance).mul(0.82)
+    colour = mix(colour, wide.colour, away)
+    detail = mix(detail, wide.detail, away)
+  }
 
   const height = colour.a
   const up = sat(normalWorldGeometry.y)
@@ -128,7 +214,9 @@ export function surfaceMaterial(set: MaterialSet, options: SurfaceOptions = {}):
   const depth = surfaceWeather.puddles.mul(0.62).add(dips).add(shading.basin).sub(1).sub(height.sub(0.44).mul(0.6))
   const pool = smoothstep(0, 0.05, depth).mul(smoothstep(0.82, 0.97, normalWorldGeometry.y)).mul(step(0.01, surfaceWeather.puddles))
 
-  let albedo = shading.albedo.mul(mix(1, mix(0.78, 0.5, porosity), damp))
+  // Worked out here, not in the shader: a blend of nothing but constants is refused by Firefox's shader validator.
+  const soaked = 0.78 + (0.5 - 0.78) * porosity
+  let albedo = shading.albedo.mul(mix(1, soaked, damp))
   albedo = mix(albedo, albedo.mul(0.68).add(vec3(0.01, 0.012, 0.014)), pool)
 
   let rough: F = shading.roughness
@@ -139,14 +227,14 @@ export function surfaceMaterial(set: MaterialSet, options: SurfaceOptions = {}):
   // The baked relief, stood up harder than it was measured so it reads at driving distance, plus a
   // fine grain that only exists close to the eye: near, every surface has tooth; far, it would only shimmer.
   const near = float(1).sub(smoothstep(6, 28, positionView.z.negate()))
-  const grain = vec2(mx_noise_float(positionWorld.mul(140)), mx_noise_float(positionWorld.mul(140).add(vec3(17.3, 5.1, 9.7)))).mul(0.07).mul(near)
-  const xy = detail.rg.mul(2).sub(1).mul(2.3).add(grain).clamp(-0.97, 0.97).mul(flat)
+  const grain = lean ? vec2(0, 0) : vec2(mx_noise_float(positionWorld.mul(140)), mx_noise_float(positionWorld.mul(140).add(vec3(17.3, 5.1, 9.7)))).mul(0.07).mul(near)
+  const xy = detail.rg.mul(2).sub(1).mul(2.3).add(grain).clamp(-0.97, 0.97).mul(flat).mul(shading.relief ?? 1)
   const z = sqrt(float(1).sub(xy.dot(xy)).clamp(0, 1))
 
   material.colorNode = albedo
   material.roughnessNode = rough
   material.metalnessNode = float(0)
-  material.aoNode = mix(detail.a, 1, pool)
+  material.aoNode = mix(mix(float(1), detail.a, shading.relief ?? 1), 1, pool)
   material.normalNode = normalMap(vec3(xy, z).mul(0.5).add(0.5))
   return material
 }

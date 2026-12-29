@@ -43,6 +43,7 @@ const KINDS: Array<[ObstacleKind, number]> = [
 export function placeObstacles(seed: number, roads: Road[]): Obstacle[] {
   const placed: Obstacle[] = []
   roads.forEach((road, r) => {
+    if (road.kind === 'ramp') return
     const rng = stream(seed, 'obstacles', r)
     // The loop is two carriageways with a barrier between; an obstacle has only its own half to share.
     const usable = road.kind === 'loop' ? road.width / 2 - 0.6 : road.width

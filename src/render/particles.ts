@@ -1,4 +1,4 @@
-import { instancedDynamicBufferAttribute, mrt, smoothstep, uv, vec4 } from 'three/tsl'
+import { instanceIndex, instancedDynamicBufferAttribute, mrt, mx_noise_float, smoothstep, uv, vec3, vec4 } from 'three/tsl'
 import { InstancedBufferAttribute, Sprite, SpriteNodeMaterial, type Node, type Scene } from 'three/webgpu'
 
 export interface Puff {
@@ -53,12 +53,16 @@ export class Particles {
     const look = instancedDynamicBufferAttribute(this.look, 'vec2') as unknown as Node<'vec2'>
     material.positionNode = instancedDynamicBufferAttribute(this.position, 'vec3')
     material.scaleNode = look.x
-    material.colorNode = instancedDynamicBufferAttribute(this.colour, 'vec3')
+    // Each puff is its own billow: its edge is eaten away by a noise of its own, so it has lobes and
+    // wisps instead of a circle's outline, and it is brighter on top where the sky lights it.
+    const seed = instanceIndex.toFloat().mul(0.731)
+    const billow = mx_noise_float(vec3(uv().mul(3.2), seed)).mul(0.5).add(mx_noise_float(vec3(uv().mul(8.5), seed.add(4.1))).mul(0.26))
+    material.colorNode = (instancedDynamicBufferAttribute(this.colour, 'vec3') as unknown as Node<'vec3'>).mul(uv().y.mul(0.5).add(0.72)).mul(billow.mul(0.35).add(1))
     // Round and soft-edged. Anything fainter than the threshold is thrown away rather than blended, so the
     // empty corners of the sprite's square write nothing — not to the picture, and not to the motion
     // vectors the blur reads, which a see-through pixel would otherwise overwrite.
     const fromCentre = uv().sub(0.5).length().mul(2)
-    material.opacityNode = look.y.mul(smoothstep(0.25, 1, fromCentre).oneMinus())
+    material.opacityNode = look.y.mul(smoothstep(0.2, 0.95, fromCentre.add(billow.mul(0.55))).oneMinus())
     material.alphaTest = 0.004
     // A puff has no meaningful motion of its own for the blur to follow: say so, or the blur smears
     // whatever lies behind it along a made-up direction.

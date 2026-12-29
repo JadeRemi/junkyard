@@ -1,3 +1,4 @@
+import { LOT } from '../world/build/city'
 import { sampleGrid } from '../world/gen/terrain'
 import type { Road, SiteType, WorldData } from '../world/gen/types'
 
@@ -27,47 +28,54 @@ export function toMap(world: WorldData, metres: number): number {
 }
 
 /** The ground of the map — relief and the city's mass — drawn once. Lines are drawn over it fresh each time. */
-export function drawMap(world: WorldData): HTMLCanvasElement {
+export function drawMap(world: WorldData, lots: ArrayLike<number> = []): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = MAP_PIXELS
   const ctx = canvas.getContext('2d')!
 
   // Ground: relief lit from the north-west, tinted by waste or city.
-  const cells = 512
+  // A sample to every pixel: a face is a few metres wide, and drawn from coarser samples stretched up it is a smear.
+  const cells = MAP_PIXELS
+  const t = world.terrain
+  const land = (x: number, z: number): number => sampleGrid(t, t.height, x, z) + (t.crag ? sampleGrid(t, t.crag, x, z) : 0)
   const image = ctx.createImageData(cells, cells)
   const step = world.size / cells
   for (let j = 0; j < cells; j++) {
     for (let i = 0; i < cells; i++) {
       const x = (i + 0.5) * step - world.size / 2
       const z = (j + 0.5) * step - world.size / 2
-      const h = sampleGrid(world.terrain, world.terrain.height, x, z)
-      const east = sampleGrid(world.terrain, world.terrain.height, x + step, z)
-      const south = sampleGrid(world.terrain, world.terrain.height, x, z + step)
-      const light = Math.max(0.45, Math.min(1.5, 1 + ((h - east) + (h - south)) / step * 2.2))
+      const h = land(x, z)
+      const east = land(x + 12, z)
+      const south = land(x, z + 12)
+      const slope = Math.hypot(h - east, h - south) / 12
+      // Lit from the north-west; a face in shade is dark, a face in the light is bright, and both are sharp.
+      const light = Math.max(0.3, Math.min(1.7, 1 + ((h - east) + (h - south)) / 12 * 1.1))
+      const face = Math.max(0, Math.min(1, (sampleGrid(t, t.rock, x, z) - 0.45) * 2.5)) * Math.max(0, Math.min(1, (slope - 0.5) * 2))
       const city = sampleGrid(world.terrain, world.terrain.city, x, z)
       const low = Math.max(0, Math.min(1, (h + 30) / 80))
       const o = (j * cells + i) * 4
-      image.data[o] = ((58 + low * 34) * (1 - city) + 44 * city) * light
-      image.data[o + 1] = ((50 + low * 30) * (1 - city) + 46 * city) * light
-      image.data[o + 2] = ((38 + low * 22) * (1 - city) + 50 * city) * light
+      // Rock is drawn in its own colour, banded by its beds as it is on the ground.
+      const bed = Math.floor(h / 14) % 2 === 0 ? 1 : 0.86
+      image.data[o] = (((58 + low * 34) * (1 - city) + 44 * city) * (1 - face) + 132 * bed * face) * light
+      image.data[o + 1] = (((50 + low * 30) * (1 - city) + 46 * city) * (1 - face) + 88 * bed * face) * light
+      image.data[o + 2] = (((38 + low * 22) * (1 - city) + 50 * city) * (1 - face) + 58 * bed * face) * light
       image.data[o + 3] = 255
     }
   }
   const ground = document.createElement('canvas')
   ground.width = ground.height = cells
   ground.getContext('2d')!.putImageData(image, 0, 0)
-  ctx.imageSmoothingEnabled = true
-  ctx.drawImage(ground, 0, 0, MAP_PIXELS, MAP_PIXELS)
+  ctx.drawImage(ground, 0, 0)
 
-  // City blocks: a stipple of footprints wherever the city is dense, standing in for real lots.
-  ctx.fillStyle = 'rgba(150, 156, 162, 0.5)'
-  const block = 9
-  for (let py = 0; py < MAP_PIXELS; py += block) {
-    for (let px = 0; px < MAP_PIXELS; px += block) {
-      const x = ((px + block / 2) / MAP_PIXELS - 0.5) * world.size
-      const z = ((py + block / 2) / MAP_PIXELS - 0.5) * world.size
-      if (sampleGrid(world.terrain, world.terrain.city, x, z) > 0.55) ctx.fillRect(px + 1, py + 1, block - 3, block - 3)
-    }
+  // The city as it was built: every building's own footprint, turned the way it stands.
+  ctx.fillStyle = 'rgba(160, 166, 172, 0.62)'
+  const perMetre = MAP_PIXELS / world.size
+  for (let k = 0; k + LOT - 1 < lots.length; k += LOT) {
+    ctx.save()
+    ctx.translate(toMap(world, lots[k]), toMap(world, lots[k + 1]))
+    ctx.rotate(-lots[k + 4])
+    ctx.fillRect(-lots[k + 2] * perMetre, -lots[k + 3] * perMetre, lots[k + 2] * 2 * perMetre, lots[k + 3] * 2 * perMetre)
+    ctx.restore()
   }
 
   return canvas
@@ -82,6 +90,8 @@ export interface MapView {
   z: number
   /** Only what lies within this many metres of (x, z) needs drawing. */
   reach: number
+  /** Building footprints, five numbers each, drawn sharp once the view is close enough to tell them apart. */
+  lots?: ArrayLike<number>
   /** Finds the scanner has located, drawn as rings. */
   finds?: ReadonlyArray<{ x: number; z: number }>
 }
@@ -97,6 +107,20 @@ export function drawLines(ctx: CanvasRenderingContext2D, world: WorldData, view:
   const near = (x: number, z: number, margin: number): boolean => Math.abs(x - view.x) < view.reach + margin && Math.abs(z - view.z) < view.reach + margin
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
+
+  // Close in, the buildings are redrawn at this size: the picture underneath is too coarse to show their edges.
+  if (view.lots && view.scale > 0.22) {
+    ctx.fillStyle = 'rgb(128, 134, 140)'
+    const lots = view.lots
+    for (let k = 0; k + LOT - 1 < lots.length; k += LOT) {
+      if (!near(lots[k], lots[k + 1], 60)) continue
+      ctx.save()
+      ctx.translate(px(lots[k]), pz(lots[k + 1]))
+      ctx.rotate(-lots[k + 4])
+      ctx.fillRect(-lots[k + 2] * view.scale, -lots[k + 3] * view.scale, lots[k + 2] * 2 * view.scale, lots[k + 3] * 2 * view.scale)
+      ctx.restore()
+    }
+  }
 
   ctx.strokeStyle = 'rgba(205, 190, 160, 0.9)'
   ctx.lineWidth = Math.max(1, 6.5 * view.scale)

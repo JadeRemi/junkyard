@@ -10,7 +10,7 @@ let built: ReturnType<typeof buildSites>
 beforeAll(() => {
   world = generateWorld(2026)
   // What lies on the roads themselves has its own spec; here, only what stands in the wastes.
-  built = buildSites({ ...world, obstacles: [] })
+  built = buildSites({ ...world, obstacles: [], exits: world.exits.filter((e) => e.kind !== 'break'), roads: world.roads.map((r) => ({ ...r, fallen: undefined, gaps: undefined })) })
 })
 
 it('turns a box without changing its size', () => {
@@ -74,6 +74,6 @@ it('keeps solid things off the driven surface of every road', () => {
 })
 
 it('builds the same wastes twice', () => {
-  const again = buildSites({ ...world, obstacles: [] })
+  const again = buildSites({ ...world, obstacles: [], exits: world.exits.filter((e) => e.kind !== 'break'), roads: world.roads.map((r) => ({ ...r, fallen: undefined, gaps: undefined })) })
   expect(again.solids).toEqual(built.solids)
 })

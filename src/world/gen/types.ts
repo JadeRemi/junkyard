@@ -1,9 +1,10 @@
+import type { District } from './districts'
 import type { Obstacle } from './obstacles'
 
 /** How a stretch of road is carried: on the ground, on fill, in a cut, or in the air. */
 export type Carriage = 'grade' | 'embankment' | 'cutting' | 'viaduct'
 
-export type RoadKind = 'loop' | 'secondary'
+export type RoadKind = 'loop' | 'secondary' | 'ramp'
 
 /** A road as a table of stations at a fixed spacing: the one truth for mesh, collision, map and reset. */
 export interface Road {
@@ -30,6 +31,10 @@ export interface Road {
   wear: Float32Array
   /** How much sand has drifted over it: 0 none .. 1 buried to the lane lines. */
   sand: Float32Array
+  /** Spans that have come down: from the station where the deck still hangs on its pier to the station where its other end lies on the ground. */
+  fallen?: Array<[number, number]>
+  /** Stretches where the divider down the middle has gone, as stations from and to: a way across to the other side. */
+  gaps?: Array<[number, number]>
 }
 
 export const CARRIAGES: Carriage[] = ['grade', 'embankment', 'cutting', 'viaduct']
@@ -64,6 +69,11 @@ export interface Terrain {
   height: Float32Array
   /** 0 open waste .. 1 deep in the city. */
   city: Float32Array
+  /** What the ground is: 1 a bare rock face, about 0.5 scree under one, 0 open ground. */
+  rock: Float32Array
+  /** Where rock stands as a face, 0..1, and how far the ground under it was lowered, metres: see `world/volume/crag.ts`. */
+  gate?: Float32Array
+  crag?: Float32Array
 }
 
 /** An old two-lane road out to a site: a line of points an even step apart, lying on the ground. */
@@ -87,11 +97,24 @@ export interface WorldData {
   crossings: Crossing[]
   sites: Site[]
   tracks: Track[]
+  /** The parts of the city, each with a character of its own. */
+  districts: District[]
   /** The city's streets, in the same form as the old roads; `site` is −1. */
   streets: Track[]
   /** Where old roads and streets come onto the highways. */
   exits: Exit[]
+  /** Holes in the road surface: where, how wide, how deep, metres. */
+  potholes: Pothole[]
   obstacles: Obstacle[]
+}
+
+/** A hole worn through the surface of a road. */
+export interface Pothole {
+  x: number
+  y: number
+  z: number
+  radius: number
+  depth: number
 }
 
 /** A way off a highway: its parapet is open here on one side and a lane ramps up to it. */
@@ -102,9 +125,11 @@ export interface Exit {
   /** +1 on the highway's right when travelling up the stations, −1 on its left. */
   side: 1 | -1
   /** Which lane meets it, and which of the lane's ends. */
-  kind: 'track' | 'street'
+  kind: 'track' | 'street' | 'ramp' | 'break'
   lane: number
   end: 0 | 1
+  /** Stations either side of `station` left open; a short gap where not given. */
+  span?: number
 }
 
 /** Numbers the generator is held to; the specs read the same ones. */

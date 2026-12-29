@@ -9,6 +9,14 @@ export class Hud {
   private readonly abs = document.createElement('span')
   private readonly traction = document.createElement('span')
   private readonly clock = document.createElement('span')
+  private readonly jetBar = document.createElement('span')
+  private readonly jet = document.createElement('span')
+  private readonly gunRow = document.createElement('span')
+  private readonly gunRounds = document.createElement('span')
+  private readonly gunHeat = document.createElement('i')
+  private readonly gunLock = document.createElement('span')
+  /** Whether the jet is fitted: its gauge is shown only then. */
+  jetFitted = false
   private shown = ''
   private readonly unit = document.createElement('span')
   /** Show miles per hour instead of kilometres. */
@@ -35,7 +43,18 @@ export class Hud {
     this.traction.textContent = 'TC'
     this.clock.className = 'hud-clock'
     lamps.append(this.abs, this.traction, this.clock)
-    this.root.append(this.gear, this.speed, unit, bar, lamps)
+    this.jetBar.className = 'hud-jet'
+    this.jetBar.hidden = true
+    this.jet.className = 'hud-jet-fill'
+    this.jetBar.append(this.jet)
+    this.gunRow.className = 'hud-gun'
+    this.gunRow.hidden = true
+    const heat = document.createElement('span')
+    heat.className = 'bar'
+    heat.append(this.gunHeat)
+    this.gunLock.className = 'lock'
+    this.gunRow.append(this.gunRounds, heat, this.gunLock)
+    this.root.append(this.gear, this.speed, unit, bar, this.jetBar, this.gunRow, lamps)
     host.append(this.root)
   }
 
@@ -43,8 +62,19 @@ export class Hud {
     this.root.hidden = !visible
   }
 
-  update(t: Telemetry, clock: string): void {
+  update(t: Telemetry, clock: string, gun?: { rounds: number; heat: number; hot: boolean; locked: boolean; raised: boolean }): void {
     if (this.root.hidden) return
+    // The gun, while its mount is up: rounds on the belt, how hot the barrel is, and whether it is laid on something.
+    const shown = gun?.raised ?? false
+    if (this.gunRow.hidden === shown) this.gunRow.hidden = !shown
+    if (gun && shown) {
+      const rounds = String(gun.rounds)
+      if (this.gunRounds.textContent !== rounds) this.gunRounds.textContent = rounds
+      this.gunHeat.style.transform = `scaleX(${gun.heat.toFixed(3)})`
+      this.gunRow.classList.toggle('hot', gun.hot)
+      const lock = gun.hot ? 'HOT' : gun.locked ? 'LOCK' : ''
+      if (this.gunLock.textContent !== lock) this.gunLock.textContent = lock
+    }
     if (this.clock.textContent !== clock) this.clock.textContent = clock
     const speed = Math.round(Math.abs(t.speed) * (this.mph ? 2.23694 : 3.6))
     const gear = t.gear < 0 ? 'R' : String(t.gear)
@@ -60,5 +90,12 @@ export class Hud {
     const share = Math.min(1, t.rpm / this.redline)
     this.revs.style.transform = `scaleX(${share.toFixed(3)})`
     this.revs.classList.toggle('high', share > 0.9)
+    // The jet: how much burn is left; bright while it is lit, dim while there is too little to light.
+    if (this.jetBar.hidden === this.jetFitted) this.jetBar.hidden = !this.jetFitted
+    if (this.jetFitted) {
+      this.jet.style.transform = `scaleX(${t.boost.toFixed(3)})`
+      this.jet.classList.toggle('lit', t.burning)
+      this.jet.classList.toggle('low', !t.burning && t.boost < 0.2)
+    }
   }
 }

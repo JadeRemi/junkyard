@@ -4,6 +4,14 @@ import { drawLines, MAP_PIXELS, SITE_COLOURS, SITE_LABELS, toMap } from './mapdr
 /** The whole level on one screen: drag to move, wheel to zoom. */
 export class MapScreen {
   finds: ReadonlyArray<{ x: number; z: number }> = []
+  /** The travel points, and of each whether it may be used. */
+  travel: ReadonlyArray<{ id: number; x: number; z: number; label: string; known: boolean }> = []
+  /** Called when the player has chosen a point and asked to go. */
+  onTravel: (id: number) => void = () => {}
+  private chosen = -1
+  private readonly go = document.createElement('div')
+  private readonly goName = document.createElement('span')
+  lots: ArrayLike<number> = []
   private readonly root = document.createElement('div')
   private readonly canvas = document.createElement('canvas')
   private readonly ctx: CanvasRenderingContext2D
@@ -39,17 +47,74 @@ export class MapScreen {
     seed.className = 'mapscreen-seed'
     seed.textContent = `Seed ${world.seed}`
     legend.append(seed)
-    this.root.append(this.canvas, legend)
+    // A way out that can be seen: the map covers everything else, so it must say how to leave it.
+    const close = document.createElement('button')
+    close.type = 'button'
+    close.className = 'button mapscreen-close'
+    close.textContent = 'Close map'
+    close.addEventListener('click', () => this.onClose())
+    const hint = document.createElement('span')
+    hint.className = 'mapscreen-hint'
+    hint.textContent = 'Scroll to zoom  ·  Esc or the map key closes'
+    row('#8fd0ff', 'Travel point')
+    this.go.className = 'mapscreen-go'
+    this.go.hidden = true
+    const leave = document.createElement('button')
+    leave.type = 'button'
+    leave.className = 'button'
+    leave.textContent = 'Travel here'
+    leave.addEventListener('click', () => {
+      if (this.chosen >= 0) this.onTravel(this.chosen)
+    })
+    // For a gamepad or the keyboard, which cannot point at the map: step through the points that may be used.
+    const next = document.createElement('button')
+    next.type = 'button'
+    next.className = 'button mapscreen-next'
+    next.textContent = 'Next travel point'
+    next.addEventListener('click', () => {
+      const usable = this.travel.filter((p) => p.known)
+      if (usable.length === 0) return
+      const at = usable.findIndex((p) => p.id === this.chosen)
+      const point = usable[(at + 1) % usable.length]
+      this.centreX = toMap(this.world, point.x)
+      this.centreY = toMap(this.world, point.z)
+      this.choose(point.id)
+    })
+    this.go.append(this.goName, leave)
+    this.root.append(next)
+    hint.textContent = 'Scroll to zoom  ·  Click a travel point to go there  ·  Esc or the map key closes'
+    this.root.append(this.canvas, legend, close, this.go, hint)
     host.append(this.root)
 
     let dragging = false
+    let moved = 0
     this.canvas.addEventListener('pointerdown', (e) => {
       dragging = true
+      moved = 0
       this.canvas.setPointerCapture(e.pointerId)
     })
-    this.canvas.addEventListener('pointerup', () => (dragging = false))
+    this.canvas.addEventListener('pointerup', (e) => {
+      dragging = false
+      // A press that did not drag the map is a choice: of the travel point under it, or of none.
+      if (moved > 5) return
+      const box = this.canvas.getBoundingClientRect()
+      const per = (MAP_PIXELS / this.world.size) * this.scale()
+      const x = (this.centreX / MAP_PIXELS - 0.5) * this.world.size + (e.clientX - box.left - box.width / 2) / per
+      const z = (this.centreY / MAP_PIXELS - 0.5) * this.world.size + (e.clientY - box.top - box.height / 2) / per
+      let best = -1
+      let least = 16 / per
+      for (const point of this.travel) {
+        const d = Math.hypot(point.x - x, point.z - z)
+        if (point.known && d < least) {
+          least = d
+          best = point.id
+        }
+      }
+      this.choose(best)
+    })
     this.canvas.addEventListener('pointermove', (e) => {
       if (!dragging) return
+      moved += Math.abs(e.movementX) + Math.abs(e.movementY)
       const k = this.scale()
       this.centreX -= e.movementX / k
       this.centreY -= e.movementY / k
@@ -66,6 +131,23 @@ export class MapScreen {
     window.addEventListener('resize', () => this.draw())
   }
 
+  /** Marks a travel point as the one to go to, or none with −1. */
+  choose(id: number): void {
+    this.chosen = id
+    const point = this.travel.find((p) => p.id === id)
+    this.go.hidden = !point
+    if (point) this.goName.textContent = point.label
+    this.draw()
+  }
+
+  /** Called when the player asks to leave the map with its own button. */
+  onClose: () => void = () => this.hide()
+
+  /** The screen itself, for whatever moves the focus about on it. */
+  get element(): HTMLElement {
+    return this.root
+  }
+
   get open(): boolean {
     return !this.root.hidden
   }
@@ -73,7 +155,8 @@ export class MapScreen {
   show(x: number, z: number, heading: number): void {
     this.car = { x, z, heading }
     this.root.hidden = false
-    this.draw()
+    this.choose(-1)
+    this.root.querySelector('button')?.focus()
   }
 
   hide(): void {
@@ -113,7 +196,29 @@ export class MapScreen {
     const centreX = (this.centreX / MAP_PIXELS - 0.5) * this.world.size
     const centreZ = (this.centreY / MAP_PIXELS - 0.5) * this.world.size
     ctx.translate(this.centreX * k, this.centreY * k)
-    drawLines(ctx, this.world, { scale: perMetre * k, x: centreX, z: centreZ, reach: Math.max(w, h) / (perMetre * k), finds: this.finds })
+    drawLines(ctx, this.world, { scale: perMetre * k, x: centreX, z: centreZ, reach: Math.max(w, h) / (perMetre * k), finds: this.finds, lots: this.lots })
+    // Travel points: a diamond each — pale blue if it may be used, a grey outline if it has yet to be found, ringed if chosen.
+    for (const point of this.travel) {
+      const px = (point.x - centreX) * perMetre * k
+      const py = (point.z - centreZ) * perMetre * k
+      ctx.beginPath()
+      ctx.moveTo(px, py - 8)
+      ctx.lineTo(px + 6.5, py)
+      ctx.lineTo(px, py + 8)
+      ctx.lineTo(px - 6.5, py)
+      ctx.closePath()
+      ctx.lineWidth = 2
+      ctx.strokeStyle = '#14130f'
+      ctx.fillStyle = point.known ? '#8fd0ff' : 'rgba(120, 124, 128, 0.35)'
+      ctx.fill()
+      ctx.stroke()
+      if (point.id === this.chosen) {
+        ctx.beginPath()
+        ctx.arc(px, py, 14, 0, Math.PI * 2)
+        ctx.strokeStyle = '#e6f4ff'
+        ctx.stroke()
+      }
+    }
     ctx.restore()
     ctx.translate(toMap(this.world, this.car.x), toMap(this.world, this.car.z))
     ctx.rotate(this.car.heading)

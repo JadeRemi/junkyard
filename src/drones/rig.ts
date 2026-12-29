@@ -1,15 +1,19 @@
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { color, time } from 'three/tsl'
+import { color, time, uv } from 'three/tsl'
 import {
+  AdditiveBlending,
   BoxGeometry,
   CircleGeometry,
   CylinderGeometry,
   Euler,
   InstancedMesh,
   Matrix4,
+  Mesh,
+  MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
   Quaternion,
   SphereGeometry,
+  SpotLight,
   TorusGeometry,
   Vector3,
   type BufferGeometry,
@@ -94,7 +98,12 @@ function hauler(): Kit {
 
 /** Draws the whole fleet: one instanced mesh per material per kind of drone, however many there are. */
 export class FleetRig {
-  private readonly sets = new Map<DroneKind, { meshes: InstancedMesh[]; drones: Drone[] }>()
+  private readonly sets = new Map<DroneKind, { meshes: InstancedMesh[]; discs: InstancedMesh | null; drones: Drone[] }>()
+  /** One searchlight, carried by whichever scout is watching the car at night: a real light, and the cone of it in the air. */
+  private readonly lamp = new SpotLight(0xdfe8ff, 0, 140, 0.2, 0.5, 1.4)
+  private readonly cone: Mesh
+  private readonly gone = new Matrix4().makeScale(0, 0, 0)
+  private readonly down = new Vector3()
   private readonly matrix = new Matrix4()
   private readonly turn = new Quaternion()
   private readonly lean = new Euler(0, 0, 0, 'YXZ')
@@ -117,26 +126,50 @@ export class FleetRig {
     ] as Array<[DroneKind, Kit]>) {
       const drones = fleet.drones.filter((d) => d.kind === kind)
       const meshes: InstancedMesh[] = []
+      let discs: InstancedMesh | null = null
       for (const part of Object.keys(materials) as Part[]) {
         const geometry = kit.merged(part)
         if (!geometry || drones.length === 0) continue
         const mesh = new InstancedMesh(geometry, materials[part], drones.length)
         mesh.castShadow = part !== 'disc'
         mesh.frustumCulled = false
-        meshes.push(mesh)
+        if (part === 'disc') discs = mesh
+        else meshes.push(mesh)
         scene.add(mesh)
       }
-      this.sets.set(kind, { meshes, drones })
+      this.sets.set(kind, { meshes, discs, drones })
     }
+    // The cone: seen from outside as a faint shaft, brighter toward the lamp.
+    const shaft = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: 2, blending: AdditiveBlending })
+    shaft.colorNode = color(0xcfdcff)
+    shaft.opacityNode = uv().y.pow(2).mul(0.055)
+    shaft.fog = false
+    this.cone = new Mesh(new CylinderGeometry(0.06, 1, 1, 20, 1, true).translate(0, -0.5, 0), shaft)
+    this.cone.visible = false
+    this.cone.frustumCulled = false
+    // The lamp is always in the scene, dark until wanted: adding and removing a light would have every material rebuilt.
+    scene.add(this.lamp, this.lamp.target, this.cone)
   }
 
   set visible(visible: boolean) {
-    for (const set of this.sets.values()) for (const mesh of set.meshes) mesh.visible = visible
+    for (const set of this.sets.values()) {
+      for (const mesh of set.meshes) mesh.visible = visible
+      if (set.discs) set.discs.visible = visible
+    }
+    if (!visible) {
+      this.lamp.intensity = 0
+      this.cone.visible = false
+    }
   }
 
-  /** Copies every drone's place and lean onto its instances. */
-  update(): void {
-    for (const { meshes, drones } of this.sets.values()) {
+  /**
+   * Copies every drone's place and lean onto its instances. The blur of a rotor shows only while it
+   * turns; one that has stopped shows its blades. `night` 0..1 and where the car is decide the
+   * searchlight: after dark the scout that is watching the car lights it.
+   */
+  update(night = 0, car: { x: number; y: number; z: number } | null = null): void {
+    let watcher: Drone | null = null
+    for (const { meshes, discs, drones } of this.sets.values()) {
       drones.forEach((d, i) => {
         const s = d.state
         // Nose down when pushing forward, leaning into the turn; the model faces −z as built.
@@ -144,8 +177,28 @@ export class FleetRig {
         this.turn.setFromEuler(this.lean)
         this.matrix.compose(this.at.set(s.x, s.y, s.z), this.turn, this.one)
         for (const mesh of meshes) mesh.setMatrixAt(i, this.matrix)
+        discs?.setMatrixAt(i, d.power > 0.3 ? this.matrix : this.gone)
+        if (d.mode === 'inspect' && d.kind === 'scout' && !watcher) watcher = d
       })
       for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true
+      if (discs) discs.instanceMatrix.needsUpdate = true
     }
+    const lit = watcher !== null && car !== null && night > 0.35
+    this.cone.visible = lit
+    if (!lit || !watcher || !car) {
+      this.lamp.intensity = 0
+      return
+    }
+    const w = (watcher as Drone).state
+    this.lamp.position.set(w.x, w.y - 0.15, w.z)
+    this.lamp.target.position.set(car.x, car.y, car.z)
+    this.lamp.intensity = 2600 * Math.min(1, (night - 0.35) * 3)
+    // The shaft runs from the lamp to the car, widening as the beam does.
+    this.down.set(car.x - w.x, car.y - w.y + 0.15, car.z - w.z)
+    const reach = this.down.length()
+    this.cone.position.copy(this.lamp.position)
+    this.cone.quaternion.setFromUnitVectors(this.at.set(0, -1, 0), this.down.normalize())
+    const wide = Math.tan(0.2) * reach
+    this.cone.scale.set(wide, reach, wide)
   }
 }

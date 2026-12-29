@@ -1,3 +1,5 @@
+import { Bindings, DEFAULT_KEYS, type Action } from './bindings'
+
 /** What the player is asking for this instant, whatever device it came from. */
 export interface Controls {
   /** 0..1 */
@@ -23,12 +25,13 @@ export function shapeAxis(value: number, zone: number, curve: number): number {
 }
 
 /** Merges keys and a gamepad: whichever asks for more wins on each control. */
-export function readControls(keys: ReadonlySet<string>, pad: PadState | null, zone = 0.12, curve = 1.6): Controls {
+export function readControls(keys: ReadonlySet<string>, pad: PadState | null, zone = 0.12, curve = 1.6, bound: Pick<Record<Action, string>, 'throttle' | 'brake' | 'left' | 'right' | 'handbrake'> = DEFAULT_KEYS): Controls {
   const key = (...codes: string[]): number => (codes.some((code) => keys.has(code)) ? 1 : 0)
-  let throttle = key('KeyW', 'ArrowUp')
-  let brake = key('KeyS', 'ArrowDown')
-  let steer = key('KeyD', 'ArrowRight') - key('KeyA', 'ArrowLeft')
-  let handbrake = keys.has('Space')
+  // The arrow keys always drive as well, whatever the letters are bound to.
+  let throttle = key(bound.throttle, 'ArrowUp')
+  let brake = key(bound.brake, 'ArrowDown')
+  let steer = key(bound.right, 'ArrowRight') - key(bound.left, 'ArrowLeft')
+  let handbrake = keys.has(bound.handbrake)
   if (pad) {
     throttle = Math.max(throttle, pad.buttons[7]?.value ?? 0)
     brake = Math.max(brake, pad.buttons[6]?.value ?? 0)
@@ -45,6 +48,9 @@ export class Input {
   private wheel = 0
   private readonly drag = { on: false, x: 0, y: 0 }
   private readonly stop: Array<() => void> = []
+
+  /** Which keys drive; whoever owns the player's choices replaces this. */
+  bindings = new Bindings()
 
   constructor(target: Window, private readonly onPress: (code: string) => void = () => {}) {
     const listen = <K extends keyof WindowEventMap>(name: K, handler: (event: WindowEventMap[K]) => void, options?: AddEventListenerOptions): void => {
@@ -70,7 +76,14 @@ export class Input {
       this.drag.x += event.movementX
       this.drag.y += event.movementY
     })
-    listen('wheel', (event) => (this.wheel += event.deltaY), { passive: true })
+    // Only over the view itself: over a menu or the map the wheel scrolls that, and must not also move the camera behind it.
+    listen(
+      'wheel',
+      (event) => {
+        if (event.target instanceof HTMLCanvasElement) this.wheel += event.deltaY
+      },
+      { passive: true },
+    )
   }
 
   /** Wheel travel since the last call, in pixels; positive is toward the player. */
@@ -90,7 +103,8 @@ export class Input {
 
   controls(): Controls {
     const pad = navigator.getGamepads?.().find((p) => p !== null && p.connected) ?? null
-    return readControls(this.keys, pad)
+    const b = this.bindings
+    return readControls(this.keys, pad, undefined, undefined, { throttle: b.get('throttle'), brake: b.get('brake'), left: b.get('left'), right: b.get('right'), handbrake: b.get('handbrake') })
   }
 
   dispose(): void {

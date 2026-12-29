@@ -27,8 +27,9 @@ function volume(geometry: BufferGeometry): number {
 it('is far more than a box', () => {
   let triangles = 0
   for (const mesh of meshes) triangles += (mesh.geometry.getIndex()?.count ?? mesh.geometry.getAttribute('position').count) / 3
-  expect(meshes.length).toBeGreaterThan(60)
-  expect(triangles).toBeGreaterThan(6000)
+  // Fixed parts are merged by finish, so the count of meshes is kept low on purpose; the detail is in the triangles.
+  expect(meshes.length).toBeLessThan(70)
+  expect(triangles).toBeGreaterThan(8000)
 })
 
 it('faces outward: shell and glasshouse enclose a positive volume of a believable size', () => {

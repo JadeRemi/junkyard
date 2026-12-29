@@ -25,7 +25,7 @@ export function valueNoise(seed: number): (x: number, y: number) => number {
   }
 }
 
-function fractal(noise: (x: number, y: number) => number, x: number, y: number, octaves: number): number {
+export function fractal(noise: (x: number, y: number) => number, x: number, y: number, octaves: number): number {
   let sum = 0
   let amp = 1
   let norm = 0
@@ -148,7 +148,7 @@ export function buildTerrain(seed: number, blobs: Blob[]): Terrain {
       city[j * n + i] = inCity
     }
   }
-  return { resolution: n, size, height, city }
+  return { resolution: n, size, height, city, rock: new Float32Array(n * n) }
 }
 
 /** Reads a terrain grid between its samples. */
@@ -204,4 +204,66 @@ export function stampRoads(terrain: Terrain, roads: Road[]): void {
     }
   }
   for (let k = 0; k < n * n; k++) if (weight[k] > 0) terrain.height[k] += (level[k] - terrain.height[k]) * weight[k]
+  // Where two roads run near each other at different heights, the ground was shaped to the one whose claim was
+  // stronger — which may leave it standing above the other. No road on the ground has ground above it: whatever is
+  // still too high under each is taken down, and never anything raised.
+  for (const road of roads) {
+    const flat = road.width / 2 + 6
+    const span = Math.ceil(flat / cell)
+    for (let i = 0; i < road.count; i++) {
+      if (road.carriage[i] === 3) continue
+      const gx = (road.x[i] / terrain.size + 0.5) * (n - 1)
+      const gz = (road.z[i] / terrain.size + 0.5) * (n - 1)
+      for (let dz = -span; dz <= span; dz++) {
+        for (let dx = -span; dx <= span; dx++) {
+          const cx = Math.round(gx) + dx
+          const cz = Math.round(gz) + dz
+          if (cx < 0 || cz < 0 || cx >= n || cz >= n || Math.hypot((cx - gx) * cell, (cz - gz) * cell) > flat) continue
+          const k = cz * n + cx
+          if (terrain.height[k] > road.y[i] - 0.6) terrain.height[k] = road.y[i] - 0.6
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Levels the ground a site stands on. Whoever built a camp or a yard did not build it on a slope:
+ * across the middle of each site the ground is brought to one height — what it averaged there — and
+ * eased back into the land round it over the site's outer part, so there is a shelf with a bank
+ * above it and a bank below, not a step.
+ */
+export function levelSites(terrain: Terrain, sites: ReadonlyArray<{ x: number; z: number; radius: number }>): void {
+  const n = terrain.resolution
+  const cell = terrain.size / (n - 1)
+  for (const site of sites) {
+    const reach = site.radius * 1.25
+    const gx = (site.x / terrain.size + 0.5) * (n - 1)
+    const gz = (site.z / terrain.size + 0.5) * (n - 1)
+    const span = Math.ceil(reach / cell)
+    let sum = 0
+    let count = 0
+    const cells: Array<[number, number]> = []
+    for (let dz = -span; dz <= span; dz++) {
+      for (let dx = -span; dx <= span; dx++) {
+        const cx = Math.round(gx) + dx
+        const cz = Math.round(gz) + dz
+        if (cx < 0 || cz < 0 || cx >= n || cz >= n) continue
+        const d = Math.hypot((cx - gx) * cell, (cz - gz) * cell)
+        if (d > reach) continue
+        cells.push([cz * n + cx, d])
+        if (d < site.radius * 0.6) {
+          sum += terrain.height[cz * n + cx]
+          count++
+        }
+      }
+    }
+    if (count === 0) continue
+    const level = sum / count
+    for (const [k, d] of cells) {
+      const t = Math.min(1, Math.max(0, (d - site.radius * 0.8) / (reach - site.radius * 0.8)))
+      const hold = 1 - t * t * (3 - 2 * t)
+      terrain.height[k] += (level - terrain.height[k]) * hold
+    }
+  }
 }

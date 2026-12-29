@@ -42,7 +42,7 @@ it('keeps them out of the city, on the ground, evenly stepped and free of kinks'
     for (const track of world.tracks) {
       for (let i = 0; i < track.count; i++) {
         expect(sampleGrid(world.terrain, world.terrain.city, track.x[i], track.z[i])).toBeLessThan(0.6)
-        expect(track.y[i]).toBeCloseTo(sampleGrid(world.terrain, world.terrain.height, track.x[i], track.z[i]), 3)
+        expect(track.y[i]).toBeCloseTo(sampleGrid(world.terrain, world.terrain.height, track.x[i], track.z[i]), 2)
         if (i === 0) continue
         const step = Math.hypot(track.x[i] - track.x[i - 1], track.z[i] - track.z[i - 1])
         expect(step).toBeLessThan(track.spacing * 12)

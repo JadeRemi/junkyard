@@ -1,5 +1,5 @@
-import { attribute, bumpMap, color, float, mix, mx_noise_float, normalLocal, normalWorld, positionLocal, smoothstep, step, texture, uniform, vec2, vec3 } from 'three/tsl'
-import { MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, type Node } from 'three/webgpu'
+import { attribute, bumpMap, color, float, mix, mx_noise_float, normalLocal, normalWorld, positionLocal, smoothstep, step, texture, time, uniform, vec2, vec3 } from 'three/tsl'
+import { MeshPhysicalNodeMaterial, MeshStandardNodeMaterial, type Node, Color } from 'three/webgpu'
 import type { MaterialSet } from '../render/materials/procedural/bake'
 import { worley } from '../render/materials/procedural/noise'
 import { surfaceWeather } from '../render/materials/surface'
@@ -11,6 +11,8 @@ export const dirtiness = uniform(0.85)
 
 /** How badly the glass is cracked, 0 whole .. 1 crazed all over. */
 export const glassCracks = uniform(0)
+/** The colour the car is painted, under everything the years have done to it. */
+export const paintColour = uniform(new Color(0x7b8a88))
 
 /**
  * The baked grime tile read on a shape that has no useful UVs: projected along each of the object's
@@ -45,7 +47,7 @@ function coverage(thickness: F, amount: F): { on: F; relief: F } {
  * `sill` and `belt` are the heights of the body's underside and shoulder; `axles` where the wheels are.
  */
 export function carPaint(hex: number, grime: MaterialSet, sill: number, belt: number, axles: number[], nose: number): MeshPhysicalNodeMaterial {
-  const material = new MeshPhysicalNodeMaterial({ metalness: 0.6, roughness: 0.4, clearcoat: 0.55, clearcoatRoughness: 0.25 })
+  const material = new MeshPhysicalNodeMaterial({ metalness: 0.3, roughness: 0.6, clearcoat: 0.14, clearcoatRoughness: 0.4 })
   const p = positionLocal
   const height = p.y.sub(sill).div(belt - sill)
   const wet = surfaceWeather.wetness
@@ -73,7 +75,7 @@ export function carPaint(hex: number, grime: MaterialSet, sill: number, belt: nu
   const amount = low
     .mul(0.85)
     .add(spray.mul(smoothstep(1.3, 0.1, height)))
-    .add(up.mul(0.42))
+    .add(up.mul(0.78))
     .mul(dirtiness.mul(1.25))
     .mul(float(1).sub(wet.mul(0.35)))
     .mul(float(1).sub(washed.mul(0.5)))
@@ -88,13 +90,20 @@ export function carPaint(hex: number, grime: MaterialSet, sill: number, belt: nu
   const relief = layer.relief.add(spots.relief.mul(0.4))
 
   // The paint itself: panels a shade apart, one door replaced from another car, the decks bleached by the sun.
-  const panels = mx_noise_float(vec3(p.x.mul(0.9), p.y.mul(0.6), p.z.mul(1.4))).mul(0.06)
+  // Each pressed panel has aged its own way: a band of the car a shade lighter or darker than the next, and mottled within.
+  const band = p.z.div(0.86).floor().add(step(0, p.x).mul(7.3))
+  const aged = band.mul(12.9898).sin().mul(43758.5453).fract().sub(0.5).mul(0.3)
+  const panels = mx_noise_float(vec3(p.x.mul(0.9), p.y.mul(0.6), p.z.mul(1.4))).mul(0.14).add(aged)
   const swapped = step(-0.42, p.z).mul(step(p.z, 0.44)).mul(step(0.5, normalLocal.x)).mul(step(p.y, belt - 0.02))
   const bleached = up.mul(mx_noise_float(p.mul(1.7)).mul(0.35).add(0.6)).clamp(0, 1)
-  const fresh = mix(color(hex), color(0x4d5248), swapped).mul(float(1).add(panels))
+  // The colour is the car's own to change: read each frame, so a respray shows at once.
+  paintColour.value.setHex(hex)
+  const fresh = mix(paintColour, color(0x70493c), swapped).mul(float(1).add(panels))
   const grey = fresh.r.add(fresh.g).add(fresh.b).div(3)
   const base = mix(mix(fresh, vec3(grey, grey, grey).mul(1.5).add(0.02), bleached.mul(0.42)), mud.colour.mul(0.5), tears.mul(0.5))
-  const dirt = mix(mud.colour, speck.colour, spots.on.mul(float(1).sub(layer.on))).mul(mix(1, 0.45, wet))
+  // What lies on top is dry pale dust; what is thrown up from below is darker earth.
+  const dust = mix(mud.colour, vec3(0.47, 0.41, 0.32), up.mul(0.75))
+  const dirt = mix(dust, speck.colour, spots.on.mul(float(1).sub(layer.on))).mul(mix(1, 0.45, wet))
 
   // Scratches: the seams of long thin cells, so each is a hairline running a hand or an arm's length, in patches.
   const across = deck.select(p.x, p.y)
@@ -118,24 +127,27 @@ export function carPaint(hex: number, grime: MaterialSet, sill: number, belt: nu
   // Bare steel does not stay bright: chips, old scratches and the lowest edge of every panel have rusted.
   const seeded = smoothstep(0.05, 0.6, mx_noise_float(p.mul(5.5)))
   const edge = smoothstep(0.17, 0.0, height).mul(smoothstep(0.3, 0.7, speck.thickness))
-  const rust = chip.mul(0.9).add(scratch.mul(0.3)).add(edge.mul(0.7)).mul(seeded).mul(float(1).sub(smoothstep(0.3, 0.6, battered))).clamp(0, 1)
+  // And in places it has gone through the paint in whole patches, ragged at the edge, worst low down and round the arches.
+  const patchy = mx_noise_float(p.mul(2.3)).mul(0.5).add(0.5).add(low.mul(0.16)).add(spray.mul(0.12))
+  const blotch = smoothstep(0.6, 0.66, patchy.add(speck.thickness.sub(0.5).mul(0.22)))
+  const rust = chip.mul(0.9).add(scratch.mul(0.3)).add(edge.mul(0.7)).mul(seeded).add(blotch.mul(0.92)).mul(float(1).sub(smoothstep(0.3, 0.6, battered))).clamp(0, 1)
   const rusty = mix(vec3(0.3, 0.13, 0.05), vec3(0.16, 0.07, 0.035), mx_noise_float(p.mul(60)).mul(0.5).add(0.5))
   const scraped = mix(mix(mix(base, vec3(0.36, 0.35, 0.33), primed), vec3(0.62, 0.62, 0.6), bare), rusty, rust)
   const clean = on.mul(float(1).sub(smoothstep(0.12, 0.3, struck)))
 
   material.colorNode = mix(scraped, dirt, clean)
-  const lacquer = float(0.4).add(mx_noise_float(p.mul(7)).mul(0.05)).add(bleached.mul(0.22)).add(tears.mul(0.25))
+  const lacquer = float(0.58).add(mx_noise_float(p.mul(7)).mul(0.05)).add(bleached.mul(0.22)).add(tears.mul(0.25))
   const worked = mix(mix(lacquer, float(0.3), bare).add(primed.mul(float(1).sub(bare)).mul(0.35)), float(0.93), rust)
   material.roughnessNode = mix(worked, mix(mud.rough, float(0.3), wet.mul(0.8)), clean).clamp(0.06, 1)
-  material.metalnessNode = mix(float(0.6).mul(float(1).sub(primed)), float(0.95), bare).mul(float(1).sub(rust)).mul(float(1).sub(clean))
-  material.clearcoatNode = float(0.55)
+  material.metalnessNode = mix(float(0.3).mul(float(1).sub(primed)), float(0.95), bare).mul(float(1).sub(rust)).mul(float(1).sub(clean))
+  material.clearcoatNode = float(0.14)
     .mul(float(1).sub(on))
     .mul(float(1).sub(primed))
     .mul(float(1).sub(bleached.mul(0.7)))
     .mul(float(1).sub(tears.mul(0.6)))
     .add(wet.mul(0.4))
     .clamp(0, 1)
-  material.clearcoatRoughnessNode = mix(float(0.25), float(0.05), wet)
+  material.clearcoatRoughnessNode = mix(float(0.4), float(0.05), wet)
   // Relief: the dirt stands on the paint, scratches and chips are cut into it, rust scales up out of it,
   // scraped metal is scored along the car — all far coarser than the lacquer's own peel.
   const scored = mx_noise_float(vec3(p.x.mul(240), p.y.mul(240), p.z.mul(6))).mul(bare).mul(0.004)
@@ -170,9 +182,10 @@ export function worn(hex: number, grime: MaterialSet, roughness: number, metalne
   const rubbed = marked ? smoothstep(0.25, 0.7, mx_noise_float(p.mul(9))).mul(0.5) : float(0)
   const own = color(hex)
   const mark = metalness > 0.3 ? mix(vec3(0.3, 0.13, 0.05), vec3(0.17, 0.08, 0.04), mx_noise_float(p.mul(80)).mul(0.5).add(0.5)) : own.mul(1.35).add(0.02)
-  const surface = mix(own.mul(float(1).sub(rubbed.mul(0.18))), mark, chip)
+  // Unmarked finishes take the plain values: a blend of nothing but constants is refused by Firefox's shader validator.
+  const surface = marked ? mix(own.mul(float(1).sub(rubbed.mul(0.18))), mark, chip) : own
   material.colorNode = mix(surface, mud.colour.mul(mix(1, 0.45, wet)), layer.on)
-  const finish = mix(float(roughness).add(rubbed.mul(0.22)), float(0.9), chip)
+  const finish = marked ? mix(float(roughness).add(rubbed.mul(0.22)), float(0.9), chip) : float(roughness)
   material.roughnessNode = mix(finish, mix(mud.rough, float(0.3), wet.mul(0.8)), layer.on).clamp(0.04, 1)
   material.metalnessNode = float(metalness).mul(float(1).sub(chip)).mul(float(1).sub(layer.on))
   // Cast and moulded parts have a grain of their own, coarser the rougher the finish.
@@ -186,7 +199,7 @@ export function worn(hex: number, grime: MaterialSet, roughness: number, metalne
  * between cells of a cellular pattern; a cell cracks free when the damage passes the cell's own
  * number, so the crazing spreads patch by patch instead of fading in.
  */
-export function glassMaterial(grime: MaterialSet): MeshStandardNodeMaterial {
+export function glassMaterial(grime: MaterialSet, pane?: MaterialSet): MeshStandardNodeMaterial {
   const material = worn(0x06090c, grime, 0.07, 0, 0.5, undefined, false)
   const base = material.colorNode as Node<'vec3'>
   const rough = material.roughnessNode as Node<'float'>
@@ -198,7 +211,25 @@ export function glassMaterial(grime: MaterialSet): MeshStandardNodeMaterial {
   const line = float(1).sub(smoothstep(0, 0.035, big.y.sub(big.x))).mul(step(big.z, glassCracks.mul(1.6)))
   const craze = float(1).sub(smoothstep(0, 0.06, fine.y.sub(fine.x))).mul(broken)
   const crack = line.max(craze.mul(0.8)).clamp(0, 1)
-  material.colorNode = mix(base, vec3(0.62, 0.66, 0.68), crack.mul(0.75))
-  material.roughnessNode = mix(rough, float(0.55), crack.max(broken.mul(0.35)))
+  let colour: Node<'vec3'> = base
+  let dull: Node<'float'> = rough
+  if (pane) {
+    // What years have left on the pane: dust thickest low down, the cleaner streaks rain ran in, rings where drops
+    // dried, a few scratches — read from the pane's own tile, laid up the glass.
+    const laid = flat.div(pane.tileMetres)
+    const film = texture(pane.colour, laid)
+    const finish = texture(pane.detail, laid).b
+    const dirt = finish.sub(0.04).div(0.7).clamp(0, 1)
+    colour = mix(colour, film.rgb.mul(film.rgb), dirt.mul(0.8))
+    dull = dull.max(finish)
+  }
+  // Rain stands on glass as beads: more of them the wetter it is, the larger ones creeping down the pane. Each is a
+  // small lens — bright where it catches the sky, and smooth where the dusty glass round it is not.
+  const wet = surfaceWeather.wetness
+  const still = worley(flat.mul(46), vec2(4096, 4096), vec2(5.3, 2.1))
+  const creeping = worley(vec2(flat.x.mul(19), flat.y.mul(19).add(time.mul(0.9))), vec2(4096, 4096), vec2(8.7, 4.4))
+  const bead = smoothstep(0.1, 0.22, still.x).oneMinus().mul(step(still.z, wet.mul(0.7))).max(smoothstep(0.14, 0.3, creeping.x).oneMinus().mul(step(creeping.z, wet.mul(0.35))))
+  material.colorNode = mix(mix(colour, vec3(0.62, 0.66, 0.68), crack.mul(0.75)), vec3(0.34, 0.39, 0.44), bead.mul(0.55))
+  material.roughnessNode = mix(mix(dull, float(0.55), crack.max(broken.mul(0.35))), float(0.03), bead)
   return material
 }

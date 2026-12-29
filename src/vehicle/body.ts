@@ -7,13 +7,17 @@ import {
   LatheGeometry,
   Mesh,
   MeshStandardNodeMaterial,
+  TorusGeometry,
   Vector2,
   type Material,
+  type Object3D,
 } from 'three/webgpu'
 import type { MaterialSet } from '../render/materials/procedural/bake'
 import type { CarSpec } from './car'
 import { buildGreebles, hullAt, type Hull } from './greebles'
 import { buildInterior, type Interior } from './interior'
+import { mergeStatic } from '../render/merge'
+import { surfaceMaterial } from '../render/materials/surface'
 import { carPaint, glassMaterial, worn } from './paint'
 
 type Ring = Array<[number, number]>
@@ -85,27 +89,49 @@ function mirrored(half: Ring): Ring {
 
 type Shape = Hull
 
-/** The lower body: nose, flanks, tail and the flat decks ahead of and behind the cabin. */
-function shell(shape: Shape): BufferGeometry {
+/**
+ * The lower body: nose, flanks, tail and the flat decks ahead of and behind the cabin.
+ *
+ * A pressed body, not a box with its corners knocked off. Its sill rolls under; its flank swells
+ * out over each wheel and draws in between them; a crease runs its length a little above the middle,
+ * sharp, with the panel falling away under it; its shoulder is a quarter-round up to the deck; and
+ * the deck is crowned. `stations` is how many slices it is cut into along its length: sixty close
+ * to, a dozen for the car seen from far off, which is the same shape more coarsely made.
+ */
+function shell(shape: Shape, axles: number[], stations = 60): BufferGeometry {
   const sections: Array<{ z: number; ring: Ring }> = []
-  const stations = 30
   for (let s = 0; s <= stations; s++) {
     const t = s / stations
     const z = -shape.length / 2 + t * shape.length
     const { w, floor, belt } = hullAt(shape, z)
     const crown = 0.035
-    const chamfer = 0.13
+    const round = 0.13
     const tuck = 0.07
+    // Over a wheel the flank stands out; between and beyond them it is drawn in a little.
+    let flare = -0.012
+    for (const axle of axles) flare += 0.047 * Math.exp(-(((z - axle) / 0.42) ** 2))
+    const low = floor + 0.2
+    const high = belt - round
+    const crease = lerp(low, high, 0.6)
     const half: Ring = [
       [0, floor],
       [w * 0.55, floor],
-      [w - tuck - 0.04, floor + 0.01],
-      [w - 0.02, floor + 0.09],
-      [w, floor + 0.2],
-      [w, lerp(floor + 0.2, belt - chamfer, 0.5)],
-      [w - 0.005, belt - chamfer],
-      [w - 0.05, belt - chamfer * 0.35],
-      [w - chamfer, belt],
+      // The sill, rolled under.
+      [w - tuck - 0.04, floor + 0.008],
+      [w - tuck * 0.55, floor + 0.035],
+      [w - 0.022, floor + 0.09],
+      [w - 0.004 + flare * 0.4, floor + 0.15],
+      [w + flare * 0.7, low],
+      // The flank: fullest just under the crease, the crease itself a hard line.
+      [w + flare, lerp(low, crease, 0.55)],
+      [w + flare + 0.012, crease - 0.012],
+      [w + flare + 0.004, crease + 0.006],
+      [w + flare * 0.6 - 0.004, high],
+      // The shoulder, a quarter-round.
+      [w - round * 0.076 + flare * 0.3, belt - round * 0.62],
+      [w - round * 0.29, belt - round * 0.29],
+      [w - round * 0.62, belt - round * 0.076],
+      [w - round, belt],
       [w * 0.5, belt + crown * 0.7],
       [0, belt + crown],
     ]
@@ -149,48 +175,167 @@ function tyre(radius: number, width: number): BufferGeometry {
   const rim = radius * 0.64
   const profile = [
     new Vector2(rim, -w * 0.82),
+    new Vector2(rim * 1.04, -w * 0.9),
     new Vector2(radius * 0.8, -w * 0.98),
-    new Vector2(radius * 0.94, -w),
-    new Vector2(radius * 0.99, -w * 0.82),
-    new Vector2(radius, -w * 0.6),
-    new Vector2(radius, w * 0.6),
-    new Vector2(radius * 0.99, w * 0.82),
-    new Vector2(radius * 0.94, w),
+    new Vector2(radius * 0.9, -w),
+    new Vector2(radius * 0.955, -w * 0.94),
+    new Vector2(radius * 0.975, -w * 0.8),
+    new Vector2(radius * 0.975, w * 0.8),
+    new Vector2(radius * 0.955, w * 0.94),
+    new Vector2(radius * 0.9, w),
     new Vector2(radius * 0.8, w * 0.98),
+    new Vector2(rim * 1.04, w * 0.9),
     new Vector2(rim, w * 0.82),
   ]
-  const geometry = new LatheGeometry(profile, 40)
-  geometry.rotateZ(Math.PI / 2)
-  return geometry
+  const carcass = new LatheGeometry(profile, 48)
+  // UVs in metres, round the tyre and across it, for a material laid in metres.
+  const laid = carcass.getAttribute('uv')
+  for (let k = 0; k < laid.count; k++) laid.setXY(k, laid.getX(k) * Math.PI * 2 * radius, laid.getY(k) * (width + radius * 0.7))
+  carcass.rotateZ(Math.PI / 2)
+  const parts: BufferGeometry[] = [carcass]
+  // The tread of a tyre meant for bad ground: blocks in three rows, the outer rows staggered against the middle
+  // one and wrapping a little way down the shoulder, with open channels between for mud to leave by.
+  const blocks = 30
+  for (let k = 0; k < blocks; k++) {
+    for (const row of [-1, 0, 1]) {
+      const angle = ((k + (row === 0 ? 0.5 : 0)) / blocks) * Math.PI * 2
+      const wide = row === 0 ? width * 0.3 : width * 0.27
+      const block = new BoxGeometry(wide, 0.03, ((Math.PI * 2 * radius) / blocks) * 0.62)
+      scaleUv(block, 0.07)
+      // Not square to the wheel: each row is set a little askew, as cut tread is.
+      block.rotateY(row * 0.3)
+      block.translate(row * width * 0.33, radius * 0.985, 0)
+      block.rotateX(angle)
+      parts.push(block)
+      if (row === 0) continue
+      const lug = new BoxGeometry(0.018, 0.05, ((Math.PI * 2 * radius) / blocks) * 0.5)
+      scaleUv(lug, 0.05)
+      lug.translate(row * (w + 0.002), radius * 0.925, 0)
+      lug.rotateX(angle)
+      parts.push(lug)
+    }
+  }
+  // A raised band round each wall, where the maker's name would be.
+  for (const side of [-1, 1]) {
+    const band = new LatheGeometry([new Vector2(radius * 0.74, 0), new Vector2(radius * 0.75, 0.006), new Vector2(radius * 0.83, 0.006), new Vector2(radius * 0.84, 0)], 48)
+    band.rotateZ(Math.PI / 2)
+    band.scale(side, 1, 1)
+    band.translate(side * w * 0.985, 0, 0)
+    parts.push(band)
+  }
+  return joinGeometries(parts)
 }
 
-/** The wheel inside the tyre: a dished barrel, five spokes, a hub, and the brake disc behind them. */
+/** Makes a part's UVs span this many metres, not the whole of a tile. */
+function scaleUv(geometry: BufferGeometry, metres: number): void {
+  const uv = geometry.getAttribute('uv')
+  for (let k = 0; k < uv.count; k++) uv.setXY(k, uv.getX(k) * metres, uv.getY(k) * metres)
+}
+
+/** Several geometries as one, positions and normals only: all that a plain finish needs. */
+function joinGeometries(parts: BufferGeometry[]): BufferGeometry {
+  const flat = parts.map((g) => (g.index ? g.toNonIndexed() : g))
+  let count = 0
+  for (const g of flat) count += g.getAttribute('position').count
+  const positions = new Float32Array(count * 3)
+  const normals = new Float32Array(count * 3)
+  const uvs = new Float32Array(count * 2)
+  let at = 0
+  for (const g of flat) {
+    positions.set(g.getAttribute('position').array as Float32Array, at * 3)
+    normals.set(g.getAttribute('normal').array as Float32Array, at * 3)
+    const uv = g.getAttribute('uv')
+    if (uv) uvs.set(uv.array as Float32Array, at * 2)
+    at += g.getAttribute('position').count
+  }
+  const out = new BufferGeometry()
+  out.setAttribute('position', new BufferAttribute(positions, 3))
+  out.setAttribute('normal', new BufferAttribute(normals, 3))
+  out.setAttribute('uv', new BufferAttribute(uvs, 2))
+  return out
+}
+
+/**
+ * The wheel inside the tyre. A steel wheel for a working car: a deep barrel with a rolled lip at each
+ * edge, a dished centre pierced by eight slots and held on by six nuts round a hub cap, a valve stem,
+ * and behind it the brake — a disc with its vanes showing at the rim and a hat bolted to the hub.
+ */
 function rim(radius: number, width: number, metal: Material, dark: Material, side: number): Group {
   const group = new Group()
   const r = radius * 0.64
   const w = width / 2
-  const barrel = new LatheGeometry([new Vector2(r, -w * 0.8), new Vector2(r * 0.93, -w * 0.5), new Vector2(r * 0.93, w * 0.5), new Vector2(r, w * 0.8)], 32)
-  barrel.rotateZ(Math.PI / 2)
-  group.add(new Mesh(barrel, metal))
-  const face = side * w * 0.55
-  for (let i = 0; i < 5; i++) {
-    const spoke = new Mesh(new BoxGeometry(0.035, r * 0.92, 0.07), metal)
-    spoke.position.set(face, 0, 0)
+  const lathe = (points: Array<[number, number]>, material: Material, segments = 40): Mesh => {
+    const g = new LatheGeometry(points.map(([rad, x]) => new Vector2(rad, x)), segments)
+    g.rotateZ(Math.PI / 2)
+    // Turned, the profile's own x runs toward −x: mirrored for the wheels of the other side, and then every
+    // triangle is turned over, since a mirror turns them inside out.
+    if (side > 0) {
+      g.scale(-1, 1, 1)
+      const index = g.index!.array
+      for (let t = 0; t < index.length; t += 3) {
+        const keep = index[t + 1]
+        index[t + 1] = index[t + 2]
+        index[t + 2] = keep
+      }
+    }
+    const mesh = new Mesh(g, material)
+    group.add(mesh)
+    return mesh
+  }
+  // In the wheel's own terms: x runs from the inner edge (−w) to the face the world sees (+w).
+  lathe([[r * 1.03, -w * 0.84], [r, -w * 0.78], [r * 0.9, -w * 0.5], [r * 0.9, w * 0.42], [r, w * 0.7], [r * 1.04, w * 0.8], [r * 1.04, w * 0.86], [r * 0.97, w * 0.86], [r * 0.93, w * 0.74]], metal)
+  // The dished centre: from the barrel in to the hub, set back from the lip.
+  lathe([[r * 0.93, w * 0.74], [r * 0.82, w * 0.52], [r * 0.5, w * 0.36], [r * 0.3, w * 0.44], [r * 0.3, w * 0.5], [0.001, w * 0.5]], metal)
+  const face = side * w * 0.44
+  for (let k = 0; k < 8; k++) {
+    // A slot: a dark lozenge standing a hair proud of the dish, so it reads as a hole through it.
+    const slot = new Mesh(new BoxGeometry(0.012, r * 0.2, r * 0.11), dark)
     const holder = new Group()
-    holder.rotation.x = (i / 5) * Math.PI * 2
-    spoke.position.y = r * 0.48
-    holder.add(spoke)
+    holder.rotation.x = ((k + 0.5) / 8) * Math.PI * 2
+    slot.position.set(side * w * 0.47, r * 0.66, 0)
+    slot.rotation.z = side * 0.42
+    holder.add(slot)
     group.add(holder)
   }
-  const hub = new CylinderGeometry(r * 0.24, r * 0.28, 0.06, 16)
-  hub.rotateZ(Math.PI / 2)
-  const cap = new Mesh(hub, metal)
-  cap.position.x = face
-  const disc = new CylinderGeometry(r * 0.8, r * 0.8, 0.025, 28)
-  disc.rotateZ(Math.PI / 2)
-  const brake = new Mesh(disc, dark)
-  brake.position.x = side * w * 0.1
-  group.add(cap, brake)
+  for (let k = 0; k < 6; k++) {
+    const nut = new CylinderGeometry(r * 0.045, r * 0.05, 0.03, 6)
+    nut.rotateZ(Math.PI / 2)
+    const mesh = new Mesh(nut, dark)
+    const angle = (k / 6) * Math.PI * 2
+    mesh.position.set(face + side * 0.025, Math.cos(angle) * r * 0.21, Math.sin(angle) * r * 0.21)
+    group.add(mesh)
+  }
+  const cap = new CylinderGeometry(r * 0.1, r * 0.13, 0.05, 14)
+  cap.rotateZ(Math.PI / 2)
+  const hub = new Mesh(cap, metal)
+  hub.position.x = face + side * 0.04
+  const stem = new CylinderGeometry(0.006, 0.006, 0.045, 6)
+  stem.rotateZ(Math.PI / 2)
+  const valve = new Mesh(stem, dark)
+  valve.position.set(side * w * 0.66, r * 0.86, 0)
+  group.add(hub, valve)
+  // The brake, inboard of the dish: disc, the gap between its two faces, and its hat.
+  const inboard = -side * w * 0.05
+  for (const [at, thick] of [[-0.011, 0.008], [0.011, 0.008]] as Array<[number, number]>) {
+    const plate = new CylinderGeometry(r * 0.82, r * 0.82, thick, 36)
+    plate.rotateZ(Math.PI / 2)
+    const mesh = new Mesh(plate, metal)
+    mesh.position.x = inboard + at
+    group.add(mesh)
+  }
+  for (let k = 0; k < 24; k++) {
+    const vane = new Mesh(new BoxGeometry(0.014, r * 0.3, 0.008), dark)
+    const holder = new Group()
+    holder.rotation.x = (k / 24) * Math.PI * 2
+    vane.position.set(inboard, r * 0.66, 0)
+    holder.add(vane)
+    group.add(holder)
+  }
+  const hat = new CylinderGeometry(r * 0.42, r * 0.46, 0.06, 20)
+  hat.rotateZ(Math.PI / 2)
+  const bell = new Mesh(hat, dark)
+  bell.position.x = inboard + side * 0.03
+  group.add(bell)
   return group
 }
 
@@ -223,6 +368,13 @@ export interface CarBody {
   tails: MeshStandardNodeMaterial
   /** Where the beams leave the nose, either side, in the car's frame. */
   beams: Array<[number, number, number]>
+  /**
+   * The whole car again as it need be from far off: body, glasshouse and four plain wheels, some six hundred
+   * triangles in three finishes. Not in `group`; whoever draws the car shows one or the other.
+   */
+  far: Group
+  /** Where the exhausts end, in the car's frame. */
+  exhausts: Array<[number, number, number]>
   interior: Interior
   /** The two skins that dent. */
   shell: Mesh
@@ -241,7 +393,7 @@ export interface CarBody {
  * long sloping tail, a flat armoured roof with a hatch, thin light strips front and rear, exposed
  * arches and plates. An original shape; it stands until a restyled model replaces it.
  */
-export function buildBody(spec: CarSpec, grime: MaterialSet): CarBody {
+export function buildBody(spec: CarSpec, grime: MaterialSet, tyreRubber?: MaterialSet, pane?: MaterialSet): CarBody {
   const [hx, hy, hz] = spec.hull
   const bottom = spec.hullRise - hy
   const shape: Shape = { length: hz * 2 + 0.16, half: hx + 0.04, floor: bottom - 0.02, belt: bottom + 0.56, roof: bottom + 1.02 }
@@ -249,9 +401,9 @@ export function buildBody(spec: CarSpec, grime: MaterialSet): CarBody {
 
   // Every finish carries its years: dust on what faces the sky, road film low down, chips and scratches.
   const axles = [-spec.front.ahead, -spec.rear.ahead]
-  const paint = carPaint(0x39434a, grime, shape.floor, shape.belt, axles, -shape.length / 2)
-  const composite = worn(0x121416, grime, 0.8, 0.1, 0.8)
-  const glass = glassMaterial(grime)
+  const paint = carPaint(0x7b8a88, grime, shape.floor, shape.belt, axles, -shape.length / 2)
+  const composite = worn(0x2a2d30, grime, 0.86, 0.05, 0.9)
+  const glass = glassMaterial(grime, pane)
   const metal = worn(0x8b9096, grime, 0.36, 0.9, 0.6)
   const rubber = worn(0x0b0b0c, grime, 0.9, 0, 0.95)
   const accent = worn(0xd9a441, grime, 0.5, 0.3, 0.6)
@@ -271,14 +423,14 @@ export function buildBody(spec: CarSpec, grime: MaterialSet): CarBody {
     return mesh
   }
 
-  const shellMesh = add(new Mesh(wearable(shell(shape)), paint))
+  const shellMesh = add(new Mesh(wearable(shell(shape, axles)), paint))
   const loose: CarBody['loose'] = []
   // Glass first, then a painted frame just inside it showing as pillars and roof where panels are laid over.
   const cabinMesh = add(new Mesh(wearable(cabin(shape, 0, 0)), glass))
   const top = shape.roof + 0.03
   box(paint, (shape.half - 0.4) * 2, 0.035, 1.02, 0, top + 0.012, 0.34)
-  box(composite, (shape.half - 0.52) * 2, 0.03, 0.46, 0, top + 0.04, 0.2)
-  box(composite, (shape.half - 0.52) * 2, 0.03, 0.46, 0, top + 0.04, 0.7)
+  box(paint, (shape.half - 0.52) * 2, 0.03, 0.46, 0, top + 0.04, 0.2)
+  box(paint, (shape.half - 0.52) * 2, 0.03, 0.46, 0, top + 0.04, 0.7)
   box(accent, 0.05, 0.034, 0.95, 0, top + 0.041, 0.45)
   for (const side of [-1, 1]) {
     // Pillars: windscreen, centre and rear-quarter, each leaning with the glass.
@@ -302,13 +454,45 @@ export function buildBody(spec: CarSpec, grime: MaterialSet): CarBody {
   box(composite, shape.half * 1.5, 0.04, 0.32, 0, shape.floor + 0.3, tailZ - 0.1)
   const beams: Array<[number, number, number]> = []
   for (const side of [-1, 1]) {
-    box(headlamps, 0.36, 0.035, 0.05, side * shape.half * 0.47, shape.belt - 0.22, noseZ + 0.035)
-    box(headlamps, 0.05, 0.12, 0.05, side * shape.half * 0.66, shape.belt - 0.26, noseZ + 0.06)
+    // A headlamp unit: a dark housing let into the nose, two round lamps in it each behind a bright ring, a thin
+    // running light along its top edge, a marker at its outer end, and two bars across the lot to keep stones off.
+    const lampX = side * shape.half * 0.5
+    const lampY = shape.belt - 0.25
+    box(composite, 0.46, 0.15, 0.05, lampX, lampY, noseZ + 0.03)
+    for (const dx of [-0.105, 0.105]) {
+      const lens = new CylinderGeometry(0.052, 0.058, 0.035, 20)
+      lens.rotateX(Math.PI / 2)
+      const lamp = new Mesh(lens, headlamps)
+      lamp.position.set(lampX + dx, lampY - 0.008, noseZ - 0.005)
+      const ring = new Mesh(new TorusGeometry(0.058, 0.007, 6, 22), metal)
+      ring.position.set(lampX + dx, lampY - 0.008, noseZ - 0.022)
+      // The bowl behind the glass: a darker disc, so the lamp has depth when it is off.
+      const bowl = new CylinderGeometry(0.03, 0.03, 0.01, 12)
+      bowl.rotateX(Math.PI / 2)
+      const back = new Mesh(bowl, metal)
+      back.position.set(lampX + dx, lampY - 0.008, noseZ - 0.024)
+      group.add(lamp, ring, back)
+    }
+    box(headlamps, 0.4, 0.014, 0.02, lampX, lampY + 0.062, noseZ - 0.002)
+    box(headlamps, 0.04, 0.1, 0.04, side * shape.half * 0.8, lampY - 0.01, noseZ + 0.05)
+    for (const dy of [-0.03, 0.022]) box(metal, 0.47, 0.009, 0.012, lampX, lampY + dy, noseZ - 0.034)
     beams.push([side * shape.half * 0.47, shape.belt - 0.22, noseZ])
     box(metal, 0.11, 0.07, 0.1, side * 0.34, shape.floor + 0.32, tailZ - 0.02)
   }
-  box(tails, shape.half * 1.5, 0.03, 0.05, 0, shape.belt - 0.03, tailZ - 0.02)
-  for (const side of [-1, 1]) box(tails, 0.05, 0.13, 0.05, side * shape.half * 0.72, shape.belt - 0.09, tailZ - 0.03)
+  // Tail: the strip right across, and at each end a cluster in a dark surround — three lamps side by side,
+  // divided by thin ribs, with a small round reversing lamp below.
+  box(tails, shape.half * 1.5, 0.022, 0.05, 0, shape.belt - 0.03, tailZ - 0.02)
+  for (const side of [-1, 1]) {
+    const x = side * shape.half * 0.66
+    box(composite, 0.3, 0.14, 0.04, x, shape.belt - 0.12, tailZ - 0.012)
+    for (const dx of [-0.092, 0, 0.092]) box(tails, 0.078, 0.1, 0.03, x + dx, shape.belt - 0.12, tailZ + 0.004)
+    for (const dx of [-0.046, 0.046]) box(composite, 0.008, 0.12, 0.036, x + dx, shape.belt - 0.12, tailZ + 0.006)
+    const lens = new CylinderGeometry(0.026, 0.026, 0.02, 14)
+    lens.rotateX(Math.PI / 2)
+    const reverse = new Mesh(lens, metal)
+    reverse.position.set(x, shape.belt - 0.225, tailZ + 0.004)
+    group.add(reverse)
+  }
 
   // Roof gear: a sensor pod and a whip aerial.
   loose.push({ mesh: box(composite, 0.26, 0.07, 0.34, shape.half - 0.62, top + 0.07, 0.95), strength: 0.55 })
@@ -327,15 +511,17 @@ export function buildBody(spec: CarSpec, grime: MaterialSet): CarBody {
   for (const axle of [spec.front, spec.rear]) {
     for (const side of [-1, 1]) {
       const wheel = new Group()
-      const tread = new Mesh(rubberMesh, rubber)
+      const tread = new Mesh(rubberMesh, tyreRubber ? surfaceMaterial(tyreRubber, { porosity: 0.3, depth: 0.012 }) : rubber)
       tread.castShadow = true
       wheel.add(tread, rim(spec.wheelRadius, width, metal, composite, side))
+      mergeStatic(wheel, { deep: true })
       wheel.traverse((o) => (o.castShadow = true))
       wheels.push(wheel)
       group.add(wheel)
       const over = arch(spec.wheelRadius, composite)
       over.position.set(side * (shape.half - 0.015), bottom + spec.wheelRadius - 0.16, -axle.ahead)
       over.traverse((o) => (o.castShadow = true))
+      mergeStatic(over)
       group.add(over)
       // The wheel well: a dark box set into the flank so no paint shows behind the tyre.
       box(composite, 0.34, spec.wheelRadius * 1.75, spec.wheelRadius * 2.5, side * (shape.half - 0.17), bottom + spec.wheelRadius * 0.82, -axle.ahead)
@@ -343,7 +529,29 @@ export function buildBody(spec: CarSpec, grime: MaterialSet): CarBody {
   }
   // The cabin, for the driver's view and for anyone looking in through the glass.
   const interior = buildInterior(grime, shape.floor, shape.belt, shape.roof, shape.half)
+  // Everything fixed becomes one mesh per finish; what dents, falls off, turns or swings stays its own.
+  mergeStatic(group, { keep: new Set<Object3D>([shellMesh, cabinMesh, ...loose.map((part) => part.mesh)]) })
   group.add(interior.group)
 
-  return { group, wheels, headlamps, tails, beams, interior, shell: shellMesh, cabin: cabinMesh, loose, belt: shape.belt, floor: shape.floor, mount: [0, top + 0.055, 0.45] }
+  const tailFloor = hullAt(shape, tailZ - 0.02).floor
+  const exhausts: Array<[number, number, number]> = [
+    [0.34, tailFloor + 0.08, tailZ + 0.12],
+    [-0.34, tailFloor + 0.08, tailZ + 0.12],
+  ]
+  // From far off nothing smaller than a wheel can be seen: the same body cut into a dozen slices, the same
+  // glasshouse, and a plain drum for each wheel where it sits at rest.
+  const far = new Group()
+  far.add(new Mesh(wearable(shell(shape, axles, 12)), paint), new Mesh(wearable(cabin(shape, 0, 0)), glass))
+  for (const axle of [spec.front, spec.rear]) {
+    for (const side of [-1, 1]) {
+      const drum = new CylinderGeometry(spec.wheelRadius, spec.wheelRadius, width, 12)
+      drum.rotateZ(Math.PI / 2)
+      const wheel = new Mesh(drum, rubber)
+      wheel.position.set(side * axle.halfTrack, spec.mountRise - (spec.freeLength - 0.1), -axle.ahead)
+      far.add(wheel)
+    }
+  }
+  far.traverse((o) => (o.castShadow = true))
+  far.visible = false
+  return { group, far, wheels, headlamps, tails, beams, exhausts, interior, shell: shellMesh, cabin: cabinMesh, loose, belt: shape.belt, floor: shape.floor, mount: [0, top + 0.055, 0.45] }
 }

@@ -13,3 +13,10 @@ To convert again: `node scripts/assets/strip-glb.mjs assets-src/models/sci-fi-ro
 Changes made to the turret: textures and materials removed; scaled to 0.6 m across; finished in the
 game's own worn-metal materials; a mounting ring, sensor pod, feed box, barrel shroud, clamp and
 muzzle brake added in code (`src/vehicle/turretrig.ts`).
+
+# Code taken from elsewhere
+
+| File | From | Licence |
+|---|---|---|
+| `src/world/volume/tables.ts` | The marching-cubes edge and triangle tables of Lorensen & Cline (1987) as listed by [Paul Bourke](https://paulbourke.net/geometry/polygonise/), by way of the owner's `terrain` project | Bourke's listing is given for free use |
+| `src/world/volume/march.ts` | The owner's `terrain` project, `src/core/mesh/marchingCubes.ts`; a mask of which columns to make was added | The owner's own |

@@ -177,7 +177,7 @@ function buildCity(materials: Materials): Group {
   for (const side of [-1, 1] as const) {
     along(boxInMetres(0.5, 0.95, PERIOD), 'cast', side * (ROAD.width / 2 + 0.6), 0.47, -PERIOD / 2)
     for (const row of rows) {
-      const merged: Record<Skin, BoxSoup> = { facade: new BoxSoup(), board: new BoxSoup(), panel: new BoxSoup(), ribbed: new BoxSoup(), cast: new BoxSoup() }
+      const merged: Record<Skin, BoxSoup> = { facade: new BoxSoup(), board: new BoxSoup(), panel: new BoxSoup(), ribbed: new BoxSoup(), cast: new BoxSoup(), growth: new BoxSoup(), hollow: new BoxSoup() }
       const pick = (range: number[]): number => range[0] + rng() * (range[1] - range[0])
       let cursor = -rng() * 8
       while (cursor > -PERIOD + 20) {
@@ -196,7 +196,7 @@ function buildCity(materials: Materials): Group {
         for (const skin of SKINS) merged[skin].take(made[skin])
         cursor -= width + pick(row.gap)
       }
-      for (const skin of SKINS) if (!merged[skin].empty) along(geometryOf(merged[skin]), skin)
+      for (const skin of SKINS) if (skin !== 'growth' && skin !== 'hollow' && !merged[skin].empty) along(geometryOf(merged[skin]), skin)
     }
   }
   return group

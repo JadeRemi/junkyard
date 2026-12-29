@@ -1,3 +1,4 @@
+import { glassSurface } from './glass'
 import { abs, clamp, float, floor, fract, length, max, min, mix, pow, smoothstep, sqrt, step, vec2, vec3 } from 'three/tsl'
 import { cells, fbm, noise, type F, type V2, type V3 } from './noise'
 import { HEIGHT_LOW_MM, HEIGHT_RANGE_MM, type TileInputs, type TileSurface } from './tile'
@@ -274,10 +275,14 @@ export function concreteSurface(form: ConcreteForm, input: TileInputs, tile: num
 
   // Glass sits deep in its opening; smashed panes are just the dark behind them.
   if (layer.glass && layer.smashed) {
-    const film = sat(age.mul(0.7).mul(noise(uv, 14, 9, 57, seed).mul(0.5).add(0.6)).add(streak.mul(age).mul(0.3)))
-    const pane = mix(vec3(0.018, 0.022, 0.026), vec3(0.11, 0.1, 0.09), film)
-    colour = mix(colour, mix(pane, vec3(0.006, 0.006, 0.007), layer.smashed), layer.glass)
-    rough = mix(rough, mix(mix(float(0.06), float(0.5), film), float(0.95), layer.smashed), layer.glass)
+    // Each pane is glass as glass ages — dust thickest at the foot, rain's streaks, the rings of dried drops,
+    // scratches, chips — and no two alike: the same recipe as any other pane, read at a place of its own for each bay.
+    const bays = Math.max(1, Math.round(tile / 3.2))
+    const bay = uv.mul(bays)
+    const which = cells(floor(bay).add(0.5).div(bays), bays, bays, 83, seed).z
+    const pane = glassSurface({ uv: fract(bay).add(vec2(fract(which.mul(13.7)), fract(which.mul(7.1)))), age, damage, seed, tone: vec3(0.018, 0.022, 0.026) })
+    colour = mix(colour, mix(pane.albedo, vec3(0.006, 0.006, 0.007), layer.smashed), layer.glass)
+    rough = mix(rough, mix(pane.roughness, float(0.95), layer.smashed), layer.glass)
     mm = mix(mm, float(-13), layer.glass)
   }
 

@@ -74,8 +74,8 @@ export const CAR: CarSpec = {
   inertia: [2650, 2900, 640],
   hull: [0.9, 0.3, 2.2],
   hullRise: 0.24,
-  front: { ahead: 1.344, halfTrack: 0.8, spring: 42000, bump: 2400, rebound: 3900, antiRoll: 15000, brake: 3100, steers: true, driven: true },
-  rear: { ahead: -1.456, halfTrack: 0.8, spring: 39000, bump: 2300, rebound: 3700, antiRoll: 12500, brake: 1750, steers: false, driven: true },
+  front: { ahead: 1.344, halfTrack: 0.8, spring: 42000, bump: 2100, rebound: 4300, antiRoll: 17000, brake: 3100, steers: true, driven: true },
+  rear: { ahead: -1.456, halfTrack: 0.8, spring: 39000, bump: 2000, rebound: 4100, antiRoll: 14000, brake: 1750, steers: false, driven: true },
   mountRise: 0.16,
   freeLength: 0.38,
   shortest: 0.2,
@@ -139,6 +139,9 @@ export interface Telemetry {
   gear: number
   absActive: boolean
   tractionActive: boolean
+  /** How much of the jet's burn is left, 0..1, and whether it is lit. */
+  boost: number
+  burning: boolean
 }
 
 const RPM = 60 / (2 * Math.PI)
@@ -153,16 +156,30 @@ const REVERSE_RATIO = 3.3
 export class Car {
   readonly body: RAPIER.RigidBody
   readonly wheels: Wheel[]
-  readonly telemetry: Telemetry = { speed: 0, rpm: 0, gear: 1, absActive: false, tractionActive: false }
+  readonly telemetry: Telemetry = { speed: 0, rpm: 0, gear: 1, absActive: false, tractionActive: false, boost: 1, burning: false }
+  /** What is bolted on that changes how it drives. */
+  readonly fitted = { chains: false, boost: false }
+  /** Whether the driver is asking for the jet at this moment. */
+  burn = false
+  private tank = 1
+  private sinceBurn = 10
   assists: Assists = { abs: true, traction: true, stability: true }
   /** With this set the gearbox changes only when asked; it still will not let the engine over-rev on a down-change. */
   manual = false
   surface: Surface = DRY_ASPHALT
   /** What a given collider is made of; null leaves the default surface. */
   surfaceOf: (collider: number) => Surface | null = () => null
+  /** How far below the surface the ground really is at a point, metres: a pothole. The level says; none by default. */
+  dipAt: (x: number, z: number) => number = () => 0
 
   private steer = 0
   private settled = false
+  /** Seconds into a leap, or −1 when none is under way; and seconds until another may begin. */
+  private leapClock = -1
+  private leapRest = 0
+  /** In the air from a leap: held level until it is down again. */
+  private leapt = false
+  private landing = 0
   private gear = 1
   private shifting = 0
   private throttleCut = 1
@@ -309,7 +326,7 @@ export class Car {
       let torque = shaftTorque * (axle === s.front ? FRONT_SHARE : 1 - FRONT_SHARE)
       if (this.assists.traction) {
         let most = 0
-        for (const w of this.wheels) if (w.axle === axle) most += (this.surfaceOf(w.ground) ?? this.surface).grip * Math.max(w.load, 500) * s.wheelRadius
+        for (const w of this.wheels) if (w.axle === axle) most += this.bite(this.surfaceOf(w.ground) ?? this.surface) * Math.max(w.load, 500) * s.wheelRadius
         const cap = most * 0.97
         if (Math.abs(torque) > cap) torque = Math.sign(torque) * cap
       }
@@ -342,11 +359,14 @@ export class Car {
       }
       w.onGround = true
       w.ground = hit.collider.handle
-      w.length = Math.max(0.02, hit.timeOfImpact - s.wheelRadius)
+      // Over a hole the wheel has that much further to reach before it finds the bottom.
+      const dip = this.dipAt(mount.x + down.x * hit.timeOfImpact, mount.z + down.z * hit.timeOfImpact)
+      w.length = Math.max(0.02, Math.min(reach, hit.timeOfImpact + dip) - s.wheelRadius)
       normals[i] = hit.normal
       const squeeze = s.freeLength - w.length
       const closing = (before - w.length) / dt
-      const damper = closing * (closing > 0 ? w.axle.bump : w.axle.rebound)
+      // Coming down from a leap the dampers are shut hard: the landing is taken up once, not bounced on.
+      const damper = closing * (closing > 0 ? w.axle.bump * (this.landing > 0 ? 2.2 : 1) : w.axle.rebound * (this.landing > 0 ? 4 : 1))
       const stop = Math.max(0, s.shortest - w.length) * w.axle.spring * 9
       squeezed[i] = squeeze
       springs[i] = Math.max(0, squeeze * w.axle.spring + damper + stop)
@@ -360,6 +380,27 @@ export class Car {
       const bar = (squeezed[l] - squeezed[r]) * this.wheels[l].axle.antiRoll
       springs[l] = Math.max(0, springs[l] + bar)
       springs[r] = Math.max(0, springs[r] - bar)
+    }
+
+    // A leap. First the car squats — its springs let go for a moment and it sinks on them. Then it is thrown up:
+    // a push through the body, square to the ground it stands on and a little towards plain up, of the size that
+    // gives it its speed off the ground in the time the stroke takes. What comes after is ordinary flight.
+    if (this.leapRest > 0) this.leapRest -= dt
+    if (this.leapClock >= 0) {
+      if (this.leapClock < LEAP.squat) {
+        for (let i = 0; i < springs.length; i++) springs[i] *= 0.25
+      } else {
+        const lift = { x: up.x * 0.6, y: up.y * 0.6 + 0.4, z: up.z * 0.6 }
+        const size = Math.hypot(lift.x, lift.y, lift.z)
+        // Through its centre of mass, so it is thrown up and not over.
+        body.addForce(mul(lift, (s.body.mass * (LEAP.speed / LEAP.push + GRAVITY)) / size), true)
+      }
+      this.leapClock += dt
+      if (this.leapClock >= LEAP.squat + LEAP.push) {
+        this.leapClock = -1
+        this.leapRest = LEAP.rest
+        this.leapt = true
+      }
     }
 
     // Tyres and wheel spin.
@@ -404,7 +445,9 @@ export class Car {
 
       let fx = 0
       let fy = 0
-      const surface = this.surfaceOf(w.ground) ?? this.surface
+      const under = this.surfaceOf(w.ground) ?? this.surface
+      // What the tyre has under it, as it grips it: with chains on, that is not the surface's own figure.
+      const surface = this.fitted.chains ? { ...under, grip: this.bite(under) } : under
       const rolling = surface.rollingResistance * w.load * radius
       for (let k = 0; k < SUBSTEPS; k++) {
         w.kappa = relax(w.kappa, slipRatio(w.spin * radius, along), along, s.tyre.relaxationLong, h)
@@ -451,16 +494,78 @@ export class Car {
 
     this.settled = true
 
+    // The jet: a hard push along the car for as long as its burn lasts, then a wait while it comes back.
+    const lit = this.fitted.boost && this.burn && this.tank > 0 && (this.telemetry.burning || this.tank > 0.2)
+    if (lit) {
+      this.tank = Math.max(0, this.tank - dt / BOOST.lasts)
+      this.sinceBurn = 0
+      body.addForce(mul(forward, s.body.mass * BOOST.push), true)
+    } else {
+      this.sinceBurn += dt
+      // It comes back once the driver has let go of it and it has had a moment to cool.
+      if (!this.burn && this.sinceBurn > BOOST.wait) this.tank = Math.min(1, this.tank + dt / BOOST.refill)
+    }
+    this.telemetry.burning = lit
+    this.telemetry.boost = this.tank
+
     // Air: drag against the motion, and the body pressed down as speed rises.
     const fast = Math.hypot(lin.x, lin.y, lin.z)
     const air = add(mul(lin, -0.5 * AIR_DENSITY * s.body.dragArea * fast), mul(up, -0.5 * AIR_DENSITY * s.downforceArea * speed * speed))
     body.addForceAtPoint(air, at, true)
+    // Off the ground a car is an arrow: the air swings its nose into the line of flight, keeps it
+    // level across, and resists any tumbling — more firmly the faster it goes — so it comes down
+    // the way it was going instead of on its nose or its side.
+    const standing = this.wheels.filter((w) => w.onGround).length
+    if (this.leapt && standing >= 1 && this.leapRest < LEAP.rest - 0.25) this.landing = 1.1
+    else if (this.landing > 0) this.landing -= dt
+    if (standing >= 3 && this.leapClock < 0 && this.leapRest < LEAP.rest - 0.25) this.leapt = false
+    // A car thrown up by its own suspension is thrown up level and kept so, however slowly it was going.
+    if (standing <= 1 && (fast > 8 || this.leapt)) {
+      const firm = Math.max(this.leapt ? 0.7 : 0, Math.min(1, (fast * fast) / (45 * 45)))
+      const line = { x: lin.x / Math.max(fast, 1e-3), y: lin.y / Math.max(fast, 1e-3), z: lin.z / Math.max(fast, 1e-3) }
+      // Its nose follows the line of flight only when that line is worth following: not straight up, off a standing leap.
+      const follow = fast > 8 && !this.leapt ? 1 : 0
+      const swing = cross(forward, line)
+      const nose = { x: swing.x * follow, y: swing.y * follow, z: swing.z * follow }
+      const level = cross(up, { x: 0, y: 1, z: 0 })
+      const [pitch, yaw, rollInertia] = s.inertia
+      const mean = (pitch + yaw + rollInertia) / 3
+      body.addTorque(
+        {
+          x: mean * firm * (nose.x * 9 + level.x * 5 - ang.x * 4.5),
+          y: mean * firm * (nose.y * 9 + level.y * 5 - ang.y * 4.5),
+          z: mean * firm * (nose.z * 9 + level.z * 5 - ang.z * 4.5),
+        },
+        true,
+      )
+    }
 
     this.telemetry.speed = speed
     this.telemetry.rpm = Math.min(rpm, d.engine.redline)
     this.telemetry.gear = this.gear
     this.telemetry.absActive = absActive
     this.telemetry.tractionActive = tractionActive
+  }
+
+  /**
+   * How hard a tyre grips a surface. Chains bite into loose ground the rubber only polishes — earth and
+   * scree hold half as much again, enough to climb what the bare tyre spins on — and cost a little on
+   * tarmac, where they stand the tread off the road.
+   */
+  private bite(surface: Surface): number {
+    if (!this.fitted.chains) return surface.grip
+    return surface.grip < 0.9 ? surface.grip * 1.6 : surface.grip * 0.94
+  }
+
+  /**
+   * Throws the car into the air off its own suspension: it squats, then its springs are driven out
+   * hard, and it leaves the ground the way it was going. Refused in the air, on fewer than three
+   * wheels, during a leap or just after one.
+   */
+  leap(): boolean {
+    if (this.leapClock >= 0 || this.leapRest > 0 || this.wheels.filter((w) => w.onGround).length < 3) return false
+    this.leapClock = 0
+    return true
   }
 
   /** Asks for the next gear up (+1) or down (−1). Refused in reverse, mid-change, or if it would over-rev the engine. */
@@ -481,6 +586,12 @@ export class Car {
 
 /** A physics world with gravity and a step length; `tilt` leans gravity to stand in for a slope along z. */
 export { RAPIER }
+
+/** The jet: seconds a full burn lasts, the push it gives in m/s², the wait before it starts to come back, and how long that takes. */
+export const BOOST = { lasts: 2.4, push: 10.5, wait: 1.2, refill: 7 }
+
+/** A leap: how long the car squats, how long the push lasts, the speed it leaves the ground at, and the wait before the next. */
+export const LEAP = { squat: 0.13, push: 0.1, speed: 7.4, rest: 1.1 }
 
 export async function createWorld(step: number, gravity: V3 = { x: 0, y: -GRAVITY, z: 0 }): Promise<RAPIER.World> {
   await RAPIER.init()

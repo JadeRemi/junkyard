@@ -8,7 +8,7 @@ export interface TitleActions {
 export class Title {
   private readonly root = document.createElement('div')
 
-  constructor(host: HTMLElement, seed: number, actions: TitleActions) {
+  constructor(host: HTMLElement, note: string, actions: TitleActions) {
     this.root.className = 'title'
     this.root.hidden = true
     const name = document.createElement('h1')
@@ -26,9 +26,14 @@ export class Title {
     row.append(button('Drive', actions.drive, true), button('Map', actions.map), button('Options', actions.options))
     const foot = document.createElement('p')
     foot.className = 'title-foot'
-    foot.textContent = `Seed ${seed}`
+    foot.textContent = note
     this.root.append(name, row, foot)
     host.append(this.root)
+  }
+
+  /** The screen itself, for whatever moves the focus about on it. */
+  get element(): HTMLElement {
+    return this.root
   }
 
   get open(): boolean {

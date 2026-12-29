@@ -31,6 +31,7 @@ export function buildTracks(seed: number, terrain: Terrain, roads: Road[], sites
   }
   const joins = new Map<number, { x: number; z: number }>()
   for (const road of roads) {
+    if (road.kind === 'ramp') continue
     for (let i = 0; i < road.count; i += 3) {
       if (road.carriage[i] === 3 || road.city[i] > 0.3) continue
       const k = index(road.x[i], road.z[i])

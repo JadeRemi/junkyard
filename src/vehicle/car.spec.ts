@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { beforeAll, expect, it } from 'vitest'
 import type { Controls } from '../core/input'
-import { addGround, CAR, Car, createWorld, DRY_ASPHALT, WET_ASPHALT } from './car'
+import { addGround, CAR, Car, createWorld, DRY_ASPHALT, EARTH, WET_ASPHALT } from './car'
 import { GRAVITY } from './engine'
 
 const STEP = 1 / 120
@@ -286,6 +286,129 @@ it('holds the gear it is given when the gearbox is manual, and changes only when
   }
   expect(car.telemetry.gear).toBe(CAR.driveline.gears.length)
   expect(car.shiftBy(1)).toBe(false)
+})
+
+it('leaps: squats, leaves the ground level, clears two metres and comes down on its wheels', async () => {
+  const { car, run } = await rig()
+  const rest = car.body.translation().y
+  expect(car.leap()).toBe(true)
+  // Not again while one is under way.
+  expect(car.leap()).toBe(false)
+  let lowest = rest
+  let highest = rest
+  let airborne = 0
+  let tilted = 0
+  run(3.4, () => {
+    const y = car.body.translation().y
+    lowest = Math.min(lowest, y)
+    highest = Math.max(highest, y)
+    if (!car.wheels.some((w) => w.onGround)) airborne += STEP
+    const r = car.body.rotation()
+    // How far its up is from plain up.
+    tilted = Math.max(tilted, Math.acos(Math.min(1, 1 - 2 * (r.x * r.x + r.z * r.z))))
+    return IDLE
+  })
+  figures['leap'] = `squats ${((rest - lowest) * 100).toFixed(0)} cm, rises ${(highest - rest).toFixed(2)} m, ${airborne.toFixed(2)} s off the ground`
+  expect(rest - lowest).toBeGreaterThan(0.01)
+  expect(highest - rest).toBeGreaterThan(2)
+  expect(highest - rest).toBeLessThan(3.6)
+  expect(airborne).toBeGreaterThan(1)
+  expect(tilted).toBeLessThan(0.2)
+  // Down again, at rest, where it stood.
+  expect(Math.abs(car.body.translation().y - rest)).toBeLessThan(0.05)
+  expect(car.wheels.every((w) => w.onGround)).toBe(true)
+  // In the air it cannot leap; back on the ground and rested, it can.
+  run(0.5, () => IDLE)
+  expect(car.leap()).toBe(true)
+  run(0.5, () => IDLE)
+  expect(car.leap()).toBe(false)
+
+  // At speed it carries: over a wall's length of road in one bound, still pointing the way it was going.
+  const fast = await rig()
+  fast.car.warp(40)
+  fast.run(0.3, () => IDLE)
+  const from = fast.car.body.translation()
+  fast.car.leap()
+  let flown = 0
+  let wasUp = false
+  fast.run(3, () => {
+    const up = !fast.car.wheels.some((w) => w.onGround)
+    if (up) wasUp = true
+    if (wasUp && !up && flown === 0) flown = Math.hypot(fast.car.body.translation().x - from.x, fast.car.body.translation().z - from.z)
+    return IDLE
+  })
+  figures['leap at 144 km/h'] = `${flown.toFixed(0)} m`
+  expect(flown).toBeGreaterThan(35)
+  const q = fast.car.body.rotation()
+  expect(Math.acos(Math.min(1, 1 - 2 * (q.x * q.x + q.z * q.z)))).toBeLessThan(0.25)
+})
+
+it('climbs loose ground on chains that the bare tyre spins on, and gives a little away on tarmac', async () => {
+  // A slope of 65 %: more than earth holds a bare tyre on, less than it holds a chained one.
+  const angle = Math.atan(0.65)
+  const climb = async (chains: boolean): Promise<number> => {
+    const { car, run } = await rig({ gravity: { x: 0, y: -GRAVITY * Math.cos(angle), z: GRAVITY * Math.sin(angle) } })
+    car.surface = EARTH
+    car.fitted.chains = chains
+    const from = car.body.translation().z
+    run(6, () => ({ ...IDLE, throttle: 1 }))
+    // Up the slope is −z.
+    return from - car.body.translation().z
+  }
+  const bare = await climb(false)
+  const chained = await climb(true)
+  figures['65 % earth slope, 6 s'] = `bare ${bare.toFixed(0)} m, chains ${chained.toFixed(0)} m`
+  expect(bare).toBeLessThan(0)
+  // It starts by rolling back, as the bare one does, then finds its feet and climbs.
+  expect(chained).toBeGreaterThan(0)
+  expect(chained).toBeGreaterThan(bare + 30)
+  const stop = async (chains: boolean): Promise<number> => {
+    const { car, run } = await rig()
+    car.fitted.chains = chains
+    car.warp(100 / 3.6)
+    run(0.2, () => IDLE)
+    const from = car.body.translation().z
+    run(8, () => (car.telemetry.speed > 0.2 ? { ...IDLE, brake: 1 } : null))
+    return Math.abs(car.body.translation().z - from)
+  }
+  expect(await stop(true)).toBeGreaterThan((await stop(false)) * 1.02)
+})
+
+it('is pushed hard by the jet for as long as its burn lasts, and must wait for it to come back', async () => {
+  const run = async (fitted: boolean): Promise<{ gained: number; left: number; car: Car; go: (seconds: number, burn: boolean) => void }> => {
+    const r = await rig()
+    r.car.fitted.boost = fitted
+    r.car.warp(30)
+    r.run(0.2, () => IDLE)
+    const from = r.car.telemetry.speed
+    const go = (seconds: number, burn: boolean): void => {
+      r.car.burn = burn
+      r.run(seconds, () => IDLE)
+    }
+    go(2, true)
+    return { gained: r.car.telemetry.speed - from, left: r.car.telemetry.boost, car: r.car, go }
+  }
+  const without = await run(false)
+  const withJet = await run(true)
+  figures['jet, 2 s from 108 km/h'] = `${(withJet.gained * 3.6).toFixed(0)} km/h gained, ${(without.gained * 3.6).toFixed(0)} without`
+  expect(without.gained).toBeLessThan(0)
+  expect(without.left).toBe(1)
+  expect(withJet.gained).toBeGreaterThan(without.gained + 14)
+  expect(withJet.left).toBeLessThan(0.25)
+  // Burnt out: no more push, however long it is asked for.
+  withJet.go(1.5, true)
+  expect(withJet.car.telemetry.boost).toBe(0)
+  expect(withJet.car.telemetry.burning).toBe(false)
+  // Let go, it comes back; and it will not relight on a trickle.
+  withJet.go(1.2, false)
+  expect(withJet.car.telemetry.boost).toBeGreaterThan(0.05)
+  expect(withJet.car.telemetry.boost).toBeLessThan(0.2)
+  withJet.go(0.1, true)
+  expect(withJet.car.telemetry.burning).toBe(false)
+  withJet.go(8, false)
+  expect(withJet.car.telemetry.boost).toBe(1)
+  withJet.go(0.1, true)
+  expect(withJet.car.telemetry.burning).toBe(true)
 })
 
 it('gives the same run for the same inputs', async () => {

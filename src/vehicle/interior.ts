@@ -1,3 +1,4 @@
+import { mergeStatic } from '../render/merge'
 import { BoxGeometry, CylinderGeometry, Group, Mesh, TorusGeometry, type Material, type Object3D } from 'three/webgpu'
 import type { MaterialSet } from '../render/materials/procedural/bake'
 import { worn } from './paint'
@@ -136,5 +137,6 @@ export function buildInterior(grime: MaterialSet, floor: number, belt: number, r
     [driver + 0.14, 0.05],
   ]) box(trim, w, 0.1, 0.02, x, deck + 0.12, -0.46, -0.5)
 
+  mergeStatic(group, { deep: true, keep: new Set<Object3D>([wheel, ...needles]) })
   return { group, wheel, speedNeedle: needles[0], revNeedle: needles[1] }
 }

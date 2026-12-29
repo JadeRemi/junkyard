@@ -7,9 +7,13 @@ const SIZE = 176
 export class Minimap {
   turns = true
   finds: ReadonlyArray<{ x: number; z: number }> = []
+  /** Travel points that may be used: drawn as pale-blue diamonds. */
+  travel: ReadonlyArray<{ x: number; z: number; known: boolean }> = []
+  lots: ArrayLike<number> = []
   private readonly canvas = document.createElement('canvas')
   private readonly ctx: CanvasRenderingContext2D
   private reach = 320
+  private since = 1
 
   constructor(
     host: HTMLElement,
@@ -32,6 +36,11 @@ export class Minimap {
   /** `heading` is the direction of travel in radians, 0 pointing north (−z), clockwise positive. */
   update(x: number, z: number, heading: number, speed: number, dt: number, others: ReadonlyArray<{ x: number; z: number }> = []): void {
     if (this.canvas.hidden) return
+    // A map this small does not need redrawing more than twenty times a second.
+    this.since += dt
+    if (this.since < 0.05) return
+    dt = this.since
+    this.since = 0
     const want = 300 + Math.min(1, Math.abs(speed) / 70) * 600
     this.reach += (want - this.reach) * Math.min(1, dt * 1.5)
     const ctx = this.ctx
@@ -52,7 +61,24 @@ export class Minimap {
     ctx.drawImage(this.map, -toMap(this.world, x), -toMap(this.world, z))
     ctx.restore()
     // The ground underneath is a soft picture on purpose; every line over it is drawn sharp, at this size.
-    drawLines(ctx, this.world, { scale: half / this.reach, x, z, reach: this.reach * 1.45, finds: this.finds })
+    drawLines(ctx, this.world, { scale: half / this.reach, x, z, reach: this.reach * 1.45, finds: this.finds, lots: this.lots })
+    for (const point of this.travel) {
+      if (!point.known) continue
+      const px = (point.x - x) * (half / this.reach)
+      const py = (point.z - z) * (half / this.reach)
+      if (Math.hypot(px, py) > half * 1.45) continue
+      ctx.beginPath()
+      ctx.moveTo(px, py - 6)
+      ctx.lineTo(px + 5, py)
+      ctx.lineTo(px, py + 6)
+      ctx.lineTo(px - 5, py)
+      ctx.closePath()
+      ctx.fillStyle = '#8fd0ff'
+      ctx.strokeStyle = '#14130f'
+      ctx.lineWidth = 1.5
+      ctx.fill()
+      ctx.stroke()
+    }
     ctx.restore()
 
     // Whatever else is flying nearby, as small diamonds.

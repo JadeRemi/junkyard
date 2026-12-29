@@ -1,3 +1,8 @@
+import { surfaceDetail } from './render/materials/surface'
+import { BODY_PARTS, PAINTS, scrapIn } from './game/economy'
+import { FIRE } from './vehicle/firecontrol'
+import { SITE_LABELS } from './ui/mapdraw'
+import { groundAt } from './world/gen/scatter'
 import './ui/styles.css'
 import { PARAMS } from './core/params'
 import { number, Settings } from './core/settings'
@@ -9,6 +14,10 @@ import { MapScreen } from './ui/map'
 import { drawMap } from './ui/mapdraw'
 import { Menu } from './ui/menu'
 import { Minimap } from './ui/minimap'
+import { Notice } from './ui/notice'
+import { PadNav } from './ui/padnav'
+import { Bindings } from './core/bindings'
+import { Problems } from './ui/problems'
 import { SalvageReadout } from './ui/salvage'
 import { mountPanel } from './ui/panel'
 import { Title } from './ui/title'
@@ -24,8 +33,51 @@ interface Debug {
   look(view: 'chase' | 'cockpit', orbit?: [number, number, number]): void
   press(code: string): void
   drawn(): { calls: number; triangles: number }
+  cliff(): { x: number; y: number; z: number } | null
+  teleport(x: number, z: number, heading: number): void
+  /** The middle of the first slip road, and how many there are. */
+  ramp(): { x: number; y: number; z: number; ramps: number } | null
+  probe(): Record<string, number>
+  /** Metres from the car to the nearest building. */
+  toCity(): number
+  load(): { fps: number; busyMs: number; megapixels: number; budget: number; physicsMs: number; updateMs: number; drawMs: number; hidden: number; chunks: number; step: { car: number; gun: number; solver: number; after: number } }
   /** A point 180 m down the first street off a highway, and where that street starts. */
   street(): { x: number; y: number; z: number; fx: number; fy: number; fz: number; streets: number } | null
+  /** A hole in a road; the hanging end, the foot and the standing edge of a fallen span; an opened wall. */
+  ruin(): { hole: number[] | null; span: number[] | null; wall: number[] | null }
+  /** The height of the ground at a point, and how much lies and grows round the eye. */
+  ground(x: number, z: number): number
+  /** A place on the scree under the rock face `cliff` gives, not on the face itself. */
+  scree(): { x: number; y: number; z: number } | null
+  showStrewn(on: boolean): void
+  overturn(): void
+  megas(): Array<{ figure: string; x: number; z: number; base: number; bays: number; ramp: number[] | null }>
+  /** A free-standing rock, an arched one if there is any, for looking at. */
+  stack(): { x: number; z: number; foot: number; tall: number; arch: boolean } | null
+  /** Where streets cross and footbridges stand. */
+  places(): { crossings: Array<{ x: number; y: number; z: number }>; bridges: Array<{ x: number; z: number; top: number; under: number }> }
+  /** Whether the car is being drawn as its plain self, for distance. */
+  carPlain(): boolean
+  /** The first place one highway passes over another: on the lower road, and how far the eye is sheltered from rain. */
+  crossing(): { x: number; y: number; z: number } | null
+  sheltered(): number
+  travelPoints(): Array<{ x: number; z: number }>
+  chooseTravel(id: number): void
+  travelState(): { speed: number; upright: number; wheels: number }
+  fitAll(on: boolean): void
+  showcase(hex: number, on: boolean): void
+  soundOn(): boolean
+  gun(): { rounds: number; heat: number; hot: boolean; locked: boolean; raised: boolean }
+  scrap(): number
+  postAs(temporal: boolean, reflections: boolean): void
+  jet(on: boolean): void
+  upright(): number
+  crags(): { drawn: number; solid: number; waiting: number; triangles: number }
+  largestStrewn(): { rock: number[] | null; shrub: number[] | null }
+  plant(kind: number): number[] | null
+  green(): { buildings: number[]; leaves: number; drawn: number }
+  eye(): { x: number; y: number; z: number }
+  strewn(): { rocks: number; shrubs: number; tufts: number; solid: number; squares: number }
   /** Where the first find lies. */
   find(): { x: number; y: number; z: number } | null
   pose(): { x: number; y: number; z: number; heading: number }
@@ -55,12 +107,20 @@ const canvas = document.getElementById('scene') as HTMLCanvasElement
 const panel = document.getElementById('panel') as HTMLElement
 const status = document.getElementById('status') as HTMLElement
 const loading = new Loading(PARAMS.seed)
+const problems = new Problems(document.body)
+problems.watch()
 
 async function boot(): Promise<void> {
   loading.set('Terrain and roads', 0.02)
   await breathe()
   const world = await generateInBackground(PARAMS.seed)
   loading.set('Graphics', 0.12)
+  // What every surface is asked to do is settled before any is made: less on the low setting and on the fallback renderer.
+  const asked = new Settings(OPTIONS, PARAMS.fresh ? null : localStorage, 'junkyard.options').values.quality
+  // The fallback is what the game gets wherever the browser will not give it a graphics adapter, asked for or not.
+  const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+  const adapter = PARAMS.forceWebGL || !gpu ? null : await gpu.requestAdapter().catch(() => null)
+  surfaceDetail.level = !adapter || asked === 'low' ? 'lean' : 'full'
   const lab = await Lab.create(canvas, world, async (stage, share) => {
     loading.set(stage, 0.12 + share * 0.82)
     await breathe()
@@ -69,9 +129,11 @@ async function boot(): Promise<void> {
   loading.set('Map', 0.96)
   await breathe()
   const loop = world.roads[0]
-  const map = drawMap(world)
+  const map = drawMap(world, lab.lots)
   const minimap = new Minimap(document.body, world, map)
   const mapScreen = new MapScreen(document.body, world, map)
+  minimap.lots = mapScreen.lots = lab.lots
+  mapScreen.onClose = () => closeMap()
   // On the lab's straight test roads, distance driven stands in for distance along the loop.
   const whereOnMap = (): { x: number; z: number; heading: number } => {
     if (lab.state.location === 'world') return lab.carPose()
@@ -92,11 +154,18 @@ async function boot(): Promise<void> {
   }
   mountPanel(panel, lab)
 
+  // Travel points on the map: each named for what it stands by, and marked usable or not.
+  const markTravel = (): void => {
+    mapScreen.travel = minimap.travel = lab.travel.points.map((p) => ({ id: p.id, x: p.x, z: p.z, label: p.by === 'site' ? SITE_LABELS[world.sites[p.site].type] : 'Crossing', known: lab.travel.known(p.id) }))
+  }
   const options = new Settings(OPTIONS, store, 'junkyard.options')
   const applyOptions = (): void => {
     const o = options.values
-    lab.configure({ quality: o.quality, frameLimit: o.frameLimit === 'off' ? 0 : Number(o.frameLimit), dynamicResolution: o.dynamicResolution, renderScale: o.renderScale, brightness: o.brightness, contrast: o.contrast, motionBlur: o.motionBlur, abs: o.abs, traction: o.traction, stability: o.stability, manualGears: o.manualGears, mph: o.units === 'mph', dayMinutes: o.dayLength === 'off' ? 0 : Number(o.dayLength) })
+    lab.configure({ quality: o.quality, frameLimit: o.frameLimit === 'off' ? 0 : Number(o.frameLimit), dynamicResolution: o.holdFrameRate, renderScale: o.renderScale, brightness: o.brightness, contrast: o.contrast, motionBlur: o.motionBlur, abs: o.abs, traction: o.traction, stability: o.stability, manualGears: o.manualGears, mph: o.units === 'mph', dayMinutes: o.dayLength === 'off' ? 0 : Number(o.dayLength), bullBar: o.bullBar && lab.wallet.owns('bullBar'), chains: o.chains && lab.wallet.owns('chains'), jet: o.jet && lab.wallet.owns('jet'), temporal: o.antialias === 'temporal', reflections: o.reflections, paint: (lab.wallet.has(`paint:${o.paint}`) ? PAINTS.find((p) => p.id === o.paint) : PAINTS[0])!.hex, body: Object.fromEntries(BODY_PARTS.map((part) => [part, o[part] && lab.wallet.has(`body:${part}`)])) })
     minimap.turns = o.mapTurns
+    lab.sound.engine.volume = o.volume
+    lab.travel.revealed = !o.travelFound
+    markTravel()
     lab.set({ weather: o.weather })
   }
   options.onChange(applyOptions)
@@ -110,12 +179,66 @@ async function boot(): Promise<void> {
   } catch {
     // A record that cannot be read is the same as none.
   }
+  const reached = `junkyard.travel.${world.seed}`
+  try {
+    lab.travel.restore(JSON.parse(store?.getItem(reached) ?? 'null'))
+  } catch {
+    // A record that cannot be read is the same as none.
+  }
+  markTravel()
+  lab.onTravelFound = () => {
+    if (!lab.travel.revealed) readout.say('Travel point found')
+    markTravel()
+    store?.setItem(reached, JSON.stringify(lab.travel.save()))
+  }
+  // Going to a point: the screen goes dark, the car is moved and what is round it made ready, and it comes back.
+  const fade = document.createElement('div')
+  fade.className = 'fade'
+  document.body.append(fade)
+  let travelling = false
+  const travel = (id: number): void => {
+    if (travelling) return
+    travelling = true
+    fade.classList.add('on')
+    window.setTimeout(() => {
+      const why = lab.travelTo(id)
+      if (why) readout.say(why)
+      else {
+        // Straight to the road from the map, wherever the map was opened from.
+        mapScreen.hide()
+        if (!playing) title.hide()
+        playing = true
+        refresh()
+        canvas.focus()
+      }
+      const began = performance.now()
+      const lift = (): void => {
+        if (!why && !lab.settled && performance.now() - began < 3500) {
+          window.setTimeout(lift, 120)
+          return
+        }
+        fade.classList.remove('on')
+        travelling = false
+      }
+      window.setTimeout(lift, 350)
+    }, 340)
+  }
+  mapScreen.onTravel = travel
+  const purse = `junkyard.wallet.${world.seed}`
+  try {
+    lab.wallet.restore(JSON.parse(store?.getItem(purse) ?? 'null'))
+  } catch {
+    // A record that cannot be read is the same as none.
+  }
+  // What is bought decides what may be on the car: applied again now that the wallet is known.
+  applyOptions()
   const markFinds = (): void => {
     minimap.finds = mapScreen.finds = lab.salvage.marked
   }
   markFinds()
   lab.onSalvage = (event) => {
-    readout.say(event.kind === 'found' ? 'Find located' : 'Find taken')
+    readout.say(event.kind === 'found' ? 'Find located' : `Find taken: ${scrapIn(event.find.id)} scrap, ${FIRE.refill} rounds`)
+    if (event.kind === 'taken') store?.setItem(purse, JSON.stringify(lab.wallet.save()))
     markFinds()
     store?.setItem(kept, JSON.stringify(lab.salvage.save()))
   }
@@ -128,11 +251,26 @@ async function boot(): Promise<void> {
     lab.showHud(playing && !menu.open && !mapScreen.open)
     if (!playing || menu.open) panel.hidden = true
   }
+  // The map is opened from the title, from the pause menu or from the road, and closing it goes back to whichever it was.
+  let mapFrom: 'title' | 'menu' | 'road' = 'road'
+  const openMap = (from: 'title' | 'menu' | 'road'): void => {
+    mapFrom = from
+    if (from === 'title') title.hide()
+    if (from === 'menu') menu.hide()
+    showMap()
+    refresh()
+  }
+  const closeMap = (): void => {
+    mapScreen.hide()
+    if (mapFrom === 'title') title.show()
+    else if (mapFrom === 'menu') menu.show()
+    refresh()
+  }
   const showMap = (): void => {
     const at = whereOnMap()
     mapScreen.show(at.x, at.z, at.heading)
   }
-  const title = new Title(document.body, world.seed, {
+  const title = new Title(document.body, `Seed ${world.seed}  ·  ${lab.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2 (fallback: fewer effects)'}`, {
     drive: () => {
       playing = true
       title.hide()
@@ -140,25 +278,20 @@ async function boot(): Promise<void> {
       refresh()
       canvas.focus()
     },
-    map: () => {
-      showMap()
-      refresh()
-    },
+    map: () => openMap('title'),
     options: () => {
       menu.show()
       refresh()
     },
   })
-  const menu = new Menu(document.body, options, world.seed, {
+  const bindings = new Bindings(store)
+  lab.bind(bindings)
+  const menu = new Menu(document.body, options, bindings, world.seed, {
     resume: () => {
       menu.hide()
       refresh()
     },
-    map: () => {
-      menu.hide()
-      showMap()
-      refresh()
-    },
+    map: () => openMap('menu'),
     restart: () => {
       lab.restart()
       menu.hide()
@@ -180,16 +313,24 @@ async function boot(): Promise<void> {
       next.searchParams.set('seed', String(seed))
       location.assign(next)
     },
+  }, { wallet: lab.wallet, changed: () => store?.setItem(purse, JSON.stringify(lab.wallet.save())) }, {
+    turn: async (on) => {
+      await lab.sound.turn(on)
+      const e = lab.sound.engine
+      // Said plainly: which recordings are there to be heard and which are not yet.
+      return on ? (e.missing.length === 0 ? `${e.loaded} recordings loaded` : `${e.loaded} recordings loaded, ${e.missing.length} not found in sounds/ — those are silent`) : ''
+    },
   })
 
   lab.onPress = (code) => {
     if (code === 'Escape') {
-      if (mapScreen.open) mapScreen.hide()
+      if (mapScreen.open) closeMap()
       else if (menu.open) menu.hide()
       else if (playing) menu.show()
-    } else if (code === 'KeyM' && !menu.open) {
-      if (mapScreen.open) mapScreen.hide()
-      else showMap()
+    } else if (code === bindings.get('map')) {
+      if (mapScreen.open) closeMap()
+      else openMap(menu.open ? 'menu' : title.open ? 'title' : 'road')
+      return
     } else if (code === 'F2' && playing && !menu.open) {
       panel.hidden = !panel.hidden
     } else if (code === 'Enter' && title.open && !menu.open && !mapScreen.open) {
@@ -199,7 +340,16 @@ async function boot(): Promise<void> {
     } else return
     refresh()
   }
+  // A lost graphics device cannot be got back; say so and offer the only way on.
+  const notice = new Notice(document.body)
+  lab.onDeviceLost = (message) => {
+    problems.report(`graphics device lost — ${message}`)
+    notice.show('The graphics device was lost — the browser or the system took it away. The game cannot draw until the page is loaded again. Options, keys and finds are kept.', 'Load again', () => location.reload())
+  }
+  // A gamepad works the screens too: Start pauses, B backs out, the d-pad and A do the rest.
+  const pad = new PadNav({ start: () => lab.onPress('Escape'), back: () => lab.onPress('Escape') })
   lab.onFrame = (dt) => {
+    pad.update(dt, notice.open ? null : mapScreen.open ? mapScreen.element : menu.open ? menu.element : title.open ? title.element : null)
     minimap.visible = playing && lab.onRoad && !menu.open && !mapScreen.open
     readout.visible = playing && lab.state.location === 'world' && !menu.open && !mapScreen.open
     if (lab.state.location === 'world') {
@@ -254,12 +404,106 @@ async function boot(): Promise<void> {
       return best
     },
     drawn: () => lab.drawn,
+    teleport: (x, z, heading) => lab.teleport(x, z, heading),
+    cliff: () => {
+      // The rock face nearest the middle of the map, and the ground height there.
+      const t = world.terrain
+      const n = t.resolution
+      let best = -1
+      let least = Infinity
+      for (let j = 8; j < n - 8; j += 3) {
+        for (let i = 8; i < n - 8; i += 3) {
+          if (t.rock[j * n + i] < 0.9) continue
+          const d = Math.hypot(i - n / 2, j - n / 2)
+          if (d < least) {
+            least = d
+            best = j * n + i
+          }
+        }
+      }
+      if (best < 0) return null
+      return { x: ((best % n) / (n - 1) - 0.5) * t.size, y: t.height[best], z: (Math.floor(best / n) / (n - 1) - 0.5) * t.size }
+    },
+    ramp: () => {
+      const r = world.roads.find((road) => road.kind === 'ramp')
+      if (!r) return null
+      const k = Math.floor(r.count / 2)
+      return { x: r.x[k], y: r.y[k], z: r.z[k], ramps: world.roads.filter((road) => road.kind === 'ramp').length }
+    },
+    probe: () => lab.probe(),
+    toCity: () => lab.toCity,
+    load: () => lab.load,
     street: () => {
       const exit = world.exits.find((e) => e.kind === 'street' && e.end === 0)
       if (!exit) return null
       const s = world.streets[exit.lane]
       const i = Math.min(s.count - 2, 30)
       return { x: s.x[i], y: s.y[i], z: s.z[i], fx: s.x[0], fy: world.roads[exit.road].y[exit.station], fz: s.z[0], streets: world.streets.length }
+    },
+    ruin: () => {
+      const road = world.roads.find((r) => (r.fallen ?? []).length > 0)
+      const span = road ? road.fallen![0] : null
+      const hole = world.potholes.find((p) => p.radius > 0.55) ?? world.potholes[0]
+      const walls = lab.breaches
+      return {
+        hole: hole ? [hole.x, hole.y, hole.z, hole.radius] : null,
+        span: road && span ? [road.x[span[0]], road.y[span[0]], road.z[span[0]], road.x[span[1] - 1], sampleGrid(world.terrain, world.terrain.height, road.x[span[1] - 1], road.z[span[1] - 1]), road.z[span[1] - 1], road.x[span[1] + 6], road.y[span[1] + 6], road.z[span[1] + 6]] : null,
+        wall: walls.length > 0 ? walls.slice(0, 3) : null,
+      }
+    },
+    ground: (x, z) => groundAt(world.terrain, x, z),
+    strewn: () => lab.strewn,
+    showStrewn: (on) => lab.showStrewn(on),
+    overturn: () => lab.overturn(),
+    megas: () => lab.megas,
+    stack: () => lab.stack,
+    places: () => lab.places,
+    carPlain: () => lab.carPlain,
+    crossing: () => {
+      const c = world.crossings[0]
+      return c ? { x: world.roads[c.under].x[c.underStation], y: world.roads[c.under].y[c.underStation], z: world.roads[c.under].z[c.underStation] } : null
+    },
+    sheltered: () => lab.sheltered,
+    travelPoints: () => lab.travel.points.map((p) => ({ x: p.x, z: p.z })),
+    chooseTravel: (id) => mapScreen.choose(id),
+    travelState: () => ({ speed: lab.telemetry.speed, upright: lab.upright, wheels: lab.wheelsDown }),
+    fitAll: (on) => lab.fitAll(on),
+    showcase: (hex, on) => lab.showcase(hex, on),
+    soundOn: () => lab.sound.on,
+    gun: () => lab.gun,
+    scrap: () => lab.wallet.scrap,
+    postAs: (temporal, reflections) => lab.postAs(temporal, reflections),
+    jet: (on) => (lab.jetHeld = on),
+    upright: () => lab.upright,
+    crags: () => lab.crags,
+    largestStrewn: () => lab.largestStrewn,
+    plant: (kind) => lab.plantNear(kind),
+    green: () => lab.green,
+    eye: () => lab.eye,
+    scree: () => {
+      const t = world.terrain
+      const n = t.resolution
+      const from = window.__junkyard!.cliff()
+      if (!from) return null
+      const ci = Math.round((from.x / t.size + 0.5) * (n - 1))
+      const cj = Math.round((from.z / t.size + 0.5) * (n - 1))
+      let best = -1
+      let least = Infinity
+      // Every second sample: there the ground is drawn exactly where it is stored.
+      for (let j = Math.max(4, (cj - 40) & ~1); j < Math.min(n - 4, cj + 40); j += 2) {
+        for (let i = Math.max(4, (ci - 40) & ~1); i < Math.min(n - 4, ci + 40); i += 2) {
+          const k = j * n + i
+          if (t.rock[k] < 0.2 || t.rock[k] > 0.7) continue
+          if (Math.abs(t.height[k + 2] - t.height[k - 2]) + Math.abs(t.height[k + 2 * n] - t.height[k - 2 * n]) > 45) continue
+          const d = Math.hypot(i - ci, j - cj)
+          if (d < least) {
+            least = d
+            best = k
+          }
+        }
+      }
+      if (best < 0) return null
+      return { x: ((best % n) / (n - 1) - 0.5) * t.size, y: t.height[best], z: (Math.floor(best / n) / (n - 1) - 0.5) * t.size }
     },
     find: () => {
       const f = lab.salvage.finds[0]

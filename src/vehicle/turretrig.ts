@@ -1,6 +1,7 @@
 import { BoxGeometry, CylinderGeometry, Group, Mesh, type BufferGeometry, type Material, type Object3D, type Vector3 } from 'three/webgpu'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { MaterialSet } from '../render/materials/procedural/bake'
+import { mergeStatic } from '../render/merge'
 import { worn } from './paint'
 import { GUN } from './ballistics'
 import type { TurretAim } from './turret'
@@ -103,6 +104,9 @@ export class TurretRig {
     along(new CylinderGeometry(0.047, 0.047, 0.022, 14), accent, 0.36)
     along(new CylinderGeometry(0.05, 0.044, 0.07, 12), dark, 8.82 * SCALE + 0.02)
     for (const side of [-1, 1]) part(new BoxGeometry(0.02, 0.05, 0.05), composite, this.barrel, side * 0.05, 0, -(8.82 * SCALE + 0.02))
+    mergeStatic(this.barrel)
+    mergeStatic(this.ring)
+    mergeStatic(this.group)
   }
 
   /** The barrel jumps back as a round leaves. */

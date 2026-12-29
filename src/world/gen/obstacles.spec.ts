@@ -15,7 +15,7 @@ it('leaves things on every road, but not many', () => {
   for (const world of worlds) {
     expect(world.obstacles.length).toBeGreaterThan(15)
     expect(world.obstacles.length).toBeLessThan(260)
-    for (const road of world.roads) expect(world.obstacles.some((o) => world.roads[o.road] === road)).toBe(true)
+    for (const road of world.roads.filter((r) => r.kind !== 'ramp')) expect(world.obstacles.some((o) => world.roads[o.road] === road)).toBe(true)
   }
 })
 
@@ -48,7 +48,7 @@ it('leaves more on bad road than on good', () => {
   let bad = 0
   let good = 0
   for (const world of worlds) {
-    for (const road of world.roads) {
+    for (const road of world.roads.filter((r) => r.kind !== 'ramp')) {
       for (let i = 0; i < road.count; i++) {
         if (road.wear[i] > 0.5) bad++
         else if (road.wear[i] < 0.1) good++
@@ -65,15 +65,18 @@ it('leaves more on bad road than on good', () => {
 
 it('builds each one inside its share of the road, on the surface', () => {
   const world = worlds[0]
-  const with_ = buildSites(world)
-  const without = buildSites({ ...world, obstacles: [] })
+  // Parapet rubble is another thing altogether and lies outside the road as well: left out of both.
+  const exits = world.exits.filter((e) => e.kind !== 'break')
+  const roads = world.roads.map((r) => ({ ...r, fallen: undefined, gaps: undefined }))
+  const with_ = buildSites({ ...world, exits, roads })
+  const without = buildSites({ ...world, obstacles: [], exits, roads })
   const added = with_.loose.length + with_.solids.length - without.loose.length - without.solids.length
   expect(added).toBeGreaterThan(world.obstacles.length)
   const fresh = [...with_.loose.slice(without.loose.length), ...with_.solids.slice(without.solids.length)]
   for (const p of fresh) {
     let nearest = Infinity
     let at = { road: world.roads[0], i: 0 }
-    for (const road of world.roads) {
+    for (const road of world.roads.filter((r) => r.kind !== 'ramp')) {
       for (let i = 0; i < road.count; i += 2) {
         const d = Math.hypot(p.x - road.x[i], p.z - road.z[i])
         if (d < nearest) {

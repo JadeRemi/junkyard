@@ -3,7 +3,7 @@ import { random } from '../core/rng'
 import type { WorldData } from '../world/gen/types'
 import { generateWorld } from '../world/gen/world'
 import { droneAt, fly, HAULER, SCOUT } from './flight'
-import { Fleet } from './fleet'
+import { Fleet, STANDS } from './fleet'
 import { CLEARANCE, NavGraph } from './nav'
 
 let world: WorldData
@@ -39,7 +39,8 @@ it('is one connected sky: almost every node can be reached from the first lane',
       queue.push(next)
     }
   }
-  expect(reached / nav.nodes.length).toBeGreaterThan(0.97)
+  // With three highways across the map and solid rock on the faces, a few more perches stand apart than did.
+  expect(reached / nav.nodes.length).toBeGreaterThan(0.95)
 })
 
 it('finds routes that follow links, and returns them start to goal', () => {
@@ -125,6 +126,8 @@ it('keeps a whole fleet flying for ten minutes: clear of the ground and of each 
   const start = fleet.drones.map((d) => ({ x: d.state.x, z: d.state.z }))
   let lowest = Infinity
   let nearest = Infinity
+  let landed = 0
+  let closest = ''
   const dt = 1 / 30
   for (let step = 0; step < 600 * 30; step++) {
     fleet.update(dt, null)
@@ -132,15 +135,26 @@ it('keeps a whole fleet flying for ten minutes: clear of the ground and of each 
     for (let i = 0; i < fleet.drones.length; i++) {
       const a = fleet.drones[i].state
       expect(Number.isFinite(a.x + a.y + a.z)).toBe(true)
-      lowest = Math.min(lowest, a.y - fleet.nav.ground(a.x, a.z))
+      // Those coming down to land, sitting, or just leaving the ground are meant to be low.
+      const mode = fleet.drones[i].mode
+      if (mode !== 'landing' && mode !== 'landed' && mode !== 'takeoff') lowest = Math.min(lowest, a.y - fleet.nav.ground(a.x, a.z))
+      else expect(a.y - fleet.nav.ground(a.x, a.z)).toBeGreaterThan(STANDS[fleet.drones[i].kind] - 0.05)
+      if (mode === 'landed') landed++
       for (let j = i + 1; j < fleet.drones.length; j++) {
         const b = fleet.drones[j].state
-        nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z))
+        const gap = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+        if (gap < nearest) {
+          nearest = gap
+          closest = `${fleet.drones[i].kind} ${fleet.drones[i].mode} and ${fleet.drones[j].kind} ${fleet.drones[j].mode} at ${(step / 30).toFixed(0)} s, ${(a.y - fleet.nav.ground(a.x, a.z)).toFixed(1)} m and ${(b.y - fleet.nav.ground(b.x, b.z)).toFixed(1)} m up`
+        }
       }
     }
   }
   expect(lowest).toBeGreaterThan(4)
-  expect(nearest).toBeGreaterThan(1.5)
+  expect(nearest, closest).toBeGreaterThan(1.5)
+  // Some of them came down and sat for a while, and none of them was lost doing it.
+  expect(landed).toBeGreaterThan(10)
+  expect(fleet.drones.every((d) => d.mode !== 'down' && d.mode !== 'tumble')).toBe(true)
   const moved = fleet.drones.filter((d, i) => Math.hypot(d.state.x - start[i].x, d.state.z - start[i].z) > 150).length
   expect(moved).toBeGreaterThan(24)
   const half = world.size / 2
@@ -184,3 +198,119 @@ it('sends a scout alongside a passing car, keeps it off the car, and lets it los
   expect(closest).toBeGreaterThan(3)
   expect(fleet.drones.some((d) => d.mode !== 'inspect')).toBe(true)
 })
+
+it('lands, lets its rotors run down, sits, and takes off again when its time is up', () => {
+  const fleet = new Fleet(world, 1, 0)
+  const d = fleet.drones[0]
+  const dt = 1 / 30
+  // Put it over open ground and tell it to come down.
+  d.mode = 'landing'
+  const mode = (): string => d.mode
+  const floor = (): number => fleet.nav.ground(d.state.x, d.state.z) + STANDS.scout
+  let seconds = 0
+  while (mode() === 'landing' && seconds < 60) {
+    fleet.update(dt, null)
+    seconds += dt
+    expect(d.state.vy).toBeGreaterThan(-SCOUT.maxClimb - 0.5)
+  }
+  expect(mode()).toBe('landed')
+  expect(d.state.y).toBeCloseTo(floor(), 1)
+  d.timer = 6
+  for (let k = 0; k < 5 * 30; k++) fleet.update(dt, null)
+  expect(mode()).toBe('landed')
+  expect(d.power).toBeLessThan(0.15)
+  expect(Math.hypot(d.state.vx, d.state.vy, d.state.vz)).toBe(0)
+  for (let k = 0; k < 3 * 30 && mode() === 'landed'; k++) fleet.update(dt, null)
+  expect(mode()).toBe('takeoff')
+  for (let k = 0; k < 25 * 30 && mode() === 'takeoff'; k++) fleet.update(dt, null)
+  expect(mode()).not.toBe('takeoff')
+  for (let k = 0; k < 4 * 30; k++) fleet.update(dt, null)
+  expect(d.state.y - fleet.nav.ground(d.state.x, d.state.z)).toBeGreaterThan(CLEARANCE * 0.7)
+  expect(d.power).toBeGreaterThan(0.9)
+})
+
+it('is knocked about by a light blow and gets itself back in hand, and is brought down by a heavy one', () => {
+  const fleet = new Fleet(world, 2, 0)
+  const [a, b] = fleet.drones
+  const dt = 1 / 30
+  for (let k = 0; k < 60; k++) fleet.update(dt, null)
+  const before = { x: a.state.x, y: a.state.y, z: a.state.z }
+  fleet.strike(a, { x: 6, y: 2, z: -4 }, 0.3)
+  expect(a.mode).toBe('tumble')
+  let turned = 0
+  for (let k = 0; k < 20 * 30; k++) {
+    fleet.update(dt, null)
+    turned = Math.max(turned, Math.abs(a.state.roll), Math.abs(a.state.pitch))
+  }
+  // It was thrown and turned over, and it is flying again and the right way up.
+  expect(turned).toBeGreaterThan(0.3)
+  expect(Math.hypot(a.state.x - before.x, a.state.z - before.z)).toBeGreaterThan(2)
+  expect(a.mode).not.toBe('tumble')
+  expect(a.mode).not.toBe('down')
+  expect(Math.abs(a.state.roll)).toBeLessThan(0.75)
+  expect(a.power).toBeGreaterThan(0.9)
+
+  fleet.strike(b, { x: 3, y: 1, z: 3 }, 1)
+  for (let k = 0; k < 30 * 30 && b.mode !== 'down'; k++) fleet.update(dt, null)
+  expect(b.mode).toBe('down')
+  expect(b.power).toBe(0)
+  const lying = { ...b.state }
+  for (let k = 0; k < 90; k++) fleet.update(dt, null)
+  // It stays where it fell, on the ground, and nothing moves it again.
+  expect(b.state.x).toBe(lying.x)
+  expect(b.state.y).toBe(lying.y)
+  expect(b.state.y - fleet.nav.ground(b.state.x, b.state.z)).toBeLessThan(STANDS.scout + 0.05)
+  fleet.strike(b, { x: 9, y: 9, z: 9 }, 1)
+  expect(b.mode).toBe('down')
+})
+
+it('finds the drone a line would meet, the nearest first, and none behind the start or past the end', () => {
+  const fleet = new Fleet(world, 2, 0)
+  const [a, b] = fleet.drones
+  Object.assign(a.state, { x: 0, y: 100, z: -50 })
+  Object.assign(b.state, { x: 0, y: 100, z: -120 })
+  const hit = fleet.cast(0, 100, 0, 0, 0, -1, 500)
+  expect(hit?.drone).toBe(a)
+  expect(hit!.distance).toBeCloseTo(50 - SCOUT.size / 2, 5)
+  expect(fleet.cast(0, 100, 0, 0, 0, 1, 500)).toBeNull()
+  expect(fleet.cast(0, 100, 0, 0, 0, -1, 30)).toBeNull()
+  // Just wide of it: a miss.
+  expect(fleet.cast(SCOUT.size / 2 + 0.05, 100, 0, 0, 0, -1, 500)).toBeNull()
+  expect(fleet.cast(SCOUT.size / 2 - 0.05, 100, 0, 0, 0, -1, 500)?.drone).toBe(a)
+})
+
+it('turns the drones near a place against the car for a time, and lets them be bystanders again after it', () => {
+  const fleet = new Fleet(world, 8, 0)
+  const loop = world.roads[0]
+  let i = 0
+  while (loop.city[i] > 0.2) i += 20
+  fleet.drones.forEach((d, k) => {
+    // Half of them close by in the air, half far off.
+    d.state.x = loop.x[i] + (k < 4 ? 40 + k * 15 : 2000)
+    d.state.y = loop.y[i] + 40
+    d.state.z = loop.z[i]
+    d.mode = 'transit'
+    d.faction = 'neutral'
+  })
+  const car = { x: loop.x[i], y: loop.y[i] + 1, z: loop.z[i], vx: 0, vy: 0, vz: 0 }
+  expect(fleet.provoke(car.x, car.z, 300, 6)).toBe(4)
+  for (const [k, d] of fleet.drones.entries()) {
+    expect(d.faction).toBe(k < 4 ? 'enemy' : 'neutral')
+    if (k < 4) expect(d.mode).toBe('inspect')
+  }
+  // While their time lasts they stay with the car, however fast it goes off; the far ones never join.
+  car.vx = 70
+  for (let t = 0; t < 4; t += 1 / 30) {
+    car.x += car.vx / 30
+    fleet.update(1 / 30, car)
+  }
+  expect(fleet.drones.filter((d) => d.faction === 'enemy').length).toBe(4)
+  for (let t = 0; t < 4; t += 1 / 30) fleet.update(1 / 30, car)
+  expect(fleet.drones.filter((d) => d.faction === 'enemy').length).toBe(0)
+  // One on the ground or already brought down is left alone.
+  fleet.drones[0].mode = 'down'
+  fleet.drones[0].state.x = car.x
+  fleet.drones[0].state.z = car.z
+  expect(fleet.provoke(car.x, car.z, 30, 5)).toBe(0)
+})
+

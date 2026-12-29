@@ -1,15 +1,20 @@
-import { BoxGeometry, CylinderGeometry, Group, Mesh, type Material } from 'three/webgpu'
+import { BoxGeometry, CylinderGeometry, Group, InstancedMesh, Matrix4, Mesh, Quaternion, Vector3, type Material } from 'three/webgpu'
 import type { MaterialSet } from '../render/materials/procedural/bake'
+import { mergeStatic } from '../render/merge'
 import { worn } from '../vehicle/paint'
 import type { Find } from './salvage'
+
+const UP = new Vector3(0, 1, 0)
 
 /**
  * What a find looks like where it lies: a strapped case on skids with a marker mast whose lamp
  * pulses, so it can be picked out among the junk of a site by day and from far off at night.
+ * One case is modelled; all of them are drawn from it, a finish at a time.
  */
 export class SalvageRig {
   readonly group = new Group()
-  private readonly cases = new Map<number, Group>()
+  private readonly sets: InstancedMesh[] = []
+  private readonly slot = new Map<number, number>()
   private readonly lamp: ReturnType<typeof worn>
   private clock = 0
 
@@ -31,28 +36,44 @@ export class SalvageRig {
       [new BoxGeometry(0.1, 0.1, 0.1), dark, 0.5, 0.82, 0.3],
       [new CylinderGeometry(0.05, 0.05, 0.11, 12), this.lamp, 0.5, 2.7, 0.3],
     ]
-    for (const find of finds) {
-      const one = new Group()
-      for (const [geometry, material, x, y, z] of parts) {
-        const mesh = new Mesh(geometry, material)
-        mesh.position.set(x, y, z)
-        mesh.castShadow = material !== this.lamp
-        mesh.receiveShadow = true
-        one.add(mesh)
-      }
-      one.position.set(find.x, ground(find.x, find.z), find.z)
-      one.rotation.y = find.id * 2.399
-      this.cases.set(find.id, one)
-      this.group.add(one)
+    const one = new Group()
+    for (const [geometry, material, x, y, z] of parts) {
+      const mesh = new Mesh(geometry, material)
+      mesh.position.set(x, y, z)
+      one.add(mesh)
+    }
+    mergeStatic(one)
+    const matrix = new Matrix4()
+    const turn = new Quaternion()
+    const at = new Vector3()
+    const size = new Vector3(1, 1, 1)
+    for (const piece of one.children as Mesh[]) {
+      piece.updateMatrix()
+      const set = new InstancedMesh(piece.geometry.clone().applyMatrix4(piece.matrix), piece.material, Math.max(1, finds.length))
+      set.count = finds.length
+      set.castShadow = piece.material !== this.lamp
+      set.receiveShadow = true
+      finds.forEach((find, k) => {
+        this.slot.set(find.id, k)
+        set.setMatrixAt(k, matrix.compose(at.set(find.x, ground(find.x, find.z), find.z), turn.setFromAxisAngle(UP, find.id * 2.399), size))
+      })
+      set.instanceMatrix.needsUpdate = true
+      set.computeBoundingSphere()
+      this.sets.push(set)
+      this.group.add(set)
     }
   }
 
   /** Takes a find's case out of the world. */
   remove(id: number): void {
-    const one = this.cases.get(id)
-    if (!one) return
-    this.group.remove(one)
-    this.cases.delete(id)
+    const k = this.slot.get(id)
+    if (k === undefined) return
+    this.slot.delete(id)
+    const gone = new Matrix4().makeScale(0, 0, 0)
+    for (const set of this.sets) {
+      set.setMatrixAt(k, gone)
+      set.instanceMatrix.needsUpdate = true
+    }
   }
 
   update(dt: number): void {

@@ -1,3 +1,4 @@
+import { alignRoads, cityAlong, DISTRICT_VIADUCT, SQUARE_ENOUGH } from './roads'
 import { expect, it } from 'vitest'
 import { bankFor, RULES } from './types'
 import { generateWorld } from './world'
@@ -32,7 +33,8 @@ it.each(SEEDS)('seed %i: the loop closes, has a sane length and stays inside the
 })
 
 it.each(SEEDS)('seed %i: no bend is tighter than allowed and curvature never steps', (seed) => {
-  for (const road of world(seed).roads) {
+  // The highways' rules; slip roads have their own, in the interchange spec.
+  for (const road of world(seed).roads.filter((r) => r.kind !== 'ramp')) {
     const tightest = road.kind === 'loop' ? RULES.loopRadius.min : RULES.loopRadius.secondaryMin
     let most = 0
     let jump = 0
@@ -48,7 +50,8 @@ it.each(SEEDS)('seed %i: no bend is tighter than allowed and curvature never ste
 })
 
 it.each(SEEDS)('seed %i: grades and crests stay within what the car can take at speed', (seed) => {
-  for (const road of world(seed).roads) {
+  // The highways' rules; slip roads have their own, in the interchange spec.
+  for (const road of world(seed).roads.filter((r) => r.kind !== 'ramp')) {
     for (let i = 0; i < road.count; i++) {
       const next = road.closed ? (i + 1) % road.count : Math.min(road.count - 1, i + 1)
       const prev = road.closed ? (i - 1 + road.count) % road.count : Math.max(0, i - 1)
@@ -70,13 +73,27 @@ it.each(SEEDS)('seed %i: banking follows the bend and never exceeds the cap', (s
 
 it.each(SEEDS)('seed %i: wherever two roads cross, one clears the other', (seed) => {
   const w = world(seed)
-  expect(w.crossings.length).toBeGreaterThanOrEqual(2)
+  // Three highways across a loop meet often: each crosses the loop on its way in and on its way out, and they cross one another.
+  expect(w.crossings.length).toBeGreaterThanOrEqual(6)
+  let flat = 0
   for (const c of w.crossings) {
     const over = w.roads[c.over]
     const under = w.roads[c.under]
+    // And squarely: the angle between the two where they meet.
+    const along = (road: typeof over, i: number): [number, number] => {
+      const a = Math.max(0, i - 4)
+      const b = Math.min(road.count - 1, i + 4)
+      const len = Math.hypot(road.x[b] - road.x[a], road.z[b] - road.z[a]) || 1
+      return [(road.x[b] - road.x[a]) / len, (road.z[b] - road.z[a]) / len]
+    }
+    const [ax, az] = along(over, c.overStation)
+    const [bx, bz] = along(under, c.underStation)
+    if (Math.acos(Math.min(1, Math.abs(ax * bx + az * bz))) < SQUARE_ENOUGH - 0.05) flat++
     expect(over.y[c.overStation] - under.y[c.underStation]).toBeGreaterThanOrEqual(RULES.clearance)
     expect(Math.hypot(over.x[c.overStation] - under.x[c.underStation], over.z[c.overStation] - under.z[c.underStation])).toBeLessThan(40)
   }
+  // A flat crossing is allowed where no better way could be found, but it is the exception.
+  expect(flat).toBeLessThanOrEqual(1)
 })
 
 it.each(SEEDS)('seed %i: the loop runs through both city and waste, and sites keep out of both city and roads', (seed) => {
@@ -108,3 +125,25 @@ it('gives the same world for the same seed and a different one for another', () 
   expect(a.sites).toEqual(b.sites)
   expect(Array.from(a.roads[0].x.slice(0, 50))).not.toEqual(Array.from(c.roads[0].x.slice(0, 50)))
 })
+
+it.each(SEEDS)('seed %i: every district of the city has a highway carried through it in the air', (seed) => {
+  const w = world(seed)
+  // The districts are the lobes the city was built from, strung along the loop.
+  const districts = cityAlong(seed, alignRoads(seed).loop)
+  expect(districts.length).toBeGreaterThan(2)
+  for (const district of districts) {
+    // The longest unbroken run of viaduct, of any highway, inside it.
+    let longest = 0
+    for (const road of w.roads) {
+      if (road.kind === 'ramp') continue
+      let run = 0
+      for (let i = 0; i < road.count; i++) {
+        const inside = Math.hypot(road.x[i] - district.x, road.z[i] - district.z) < district.radius
+        run = inside && road.carriage[i] === 3 ? run + 1 : 0
+        longest = Math.max(longest, run * road.spacing)
+      }
+    }
+    expect(longest).toBeGreaterThanOrEqual(DISTRICT_VIADUCT)
+  }
+})
+

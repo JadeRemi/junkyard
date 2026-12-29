@@ -82,7 +82,7 @@ it('is stopped hard by a concrete block, which it only shoves a little', async (
 
 it('fills the wastes with things to knock over, each with a believable mass, none on a road', () => {
   const world = generateWorld(2026)
-  const sites = buildSites({ ...world, obstacles: [] })
+  const sites = buildSites({ ...world, obstacles: [], exits: world.exits.filter((e) => e.kind !== 'break'), roads: world.roads.map((r) => ({ ...r, fallen: undefined, gaps: undefined })) })
   expect(sites.loose.length).toBeGreaterThan(600)
   expect(sites.loose.length).toBeLessThan(9000)
   expect(sites.solids.length).toBeGreaterThan(300)

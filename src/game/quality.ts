@@ -15,12 +15,14 @@ export interface QualitySettings {
   shadowReach: number
   /** Most pixels drawn per frame, millions, however large or dense the screen. */
   megapixels: number
+  /** Share of the distance to which rocks, scrub and grass are drawn. */
+  scatter: number
 }
 
 export const QUALITY: Record<Quality, QualitySettings> = {
-  low: { shadowMap: 1024, renderScale: 0.75, bloom: false, motionBlur: false, particles: 0.4, shadowReach: 0.6, megapixels: 1.2 },
-  medium: { shadowMap: 1536, renderScale: 1, bloom: true, motionBlur: true, particles: 0.75, shadowReach: 0.85, megapixels: 2.1 },
-  high: { shadowMap: 2048, renderScale: 1, bloom: true, motionBlur: true, particles: 1, shadowReach: 1, megapixels: 3.2 },
+  low: { shadowMap: 1024, renderScale: 0.75, bloom: false, motionBlur: false, particles: 0.4, shadowReach: 0.6, megapixels: 1.2, scatter: 0.55 },
+  medium: { shadowMap: 1536, renderScale: 1, bloom: true, motionBlur: true, particles: 0.75, shadowReach: 0.85, megapixels: 2.1, scatter: 0.8 },
+  high: { shadowMap: 2048, renderScale: 1, bloom: true, motionBlur: true, particles: 1, shadowReach: 1, megapixels: 3.2, scatter: 1 },
 }
 
 export interface DynamicResolutionOptions {

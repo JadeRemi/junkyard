@@ -339,15 +339,78 @@ export interface Alignments {
   secondaries: P[][]
 }
 
-/** Where the highways run in plan. Needs no terrain, so the city can be placed along the loop first. */
-export function alignRoads(seed: number): Alignments {
-  return {
-    loop: align(loopControl(stream(seed, 'loop')), true, RULES.loopRadius.min),
-    secondaries: [
-      align(crossControl(stream(seed, 'secondary', 0), true), false, RULES.loopRadius.secondaryMin),
-      align(crossControl(stream(seed, 'secondary', 1), false), false, RULES.loopRadius.secondaryMin),
-    ],
+/** The angle two lines cross at, 0 running together .. π/2 square, from the points either side of where they meet. */
+function crossingAngle(a: P[], ia: number, b: P[], ib: number): number {
+  const ta = [a[Math.min(a.length - 1, ia + 4)][0] - a[Math.max(0, ia - 4)][0], a[Math.min(a.length - 1, ia + 4)][1] - a[Math.max(0, ia - 4)][1]]
+  const tb = [b[Math.min(b.length - 1, ib + 4)][0] - b[Math.max(0, ib - 4)][0], b[Math.min(b.length - 1, ib + 4)][1] - b[Math.max(0, ib - 4)][1]]
+  const along = Math.abs(ta[0] * tb[0] + ta[1] * tb[1]) / ((Math.hypot(ta[0], ta[1]) || 1) * (Math.hypot(tb[0], tb[1]) || 1))
+  return Math.acos(Math.min(1, along))
+}
+
+/** In every district of the city some highway runs in the air for at least this far, metres. */
+export const DISTRICT_VIADUCT = 240
+
+/** The slightest angle a crossing may be made at: any flatter and one road runs along the other for hundreds of metres. */
+export const SQUARE_ENOUGH = (38 * Math.PI) / 180
+
+/**
+ * Chooses, of several ways a highway could run, the one that meets the roads already drawn best:
+ * every meeting as near square as may be — a crossing at a flat angle is a bridge half a kilometre
+ * long with nowhere to put its slip roads — as many meetings as it can have, none within a slip
+ * road's length of another, and never running alongside another road without crossing it.
+ */
+function steer(candidates: P[][], drawn: Array<{ pts: P[]; closed: boolean }>): P[] {
+  let best = candidates[0]
+  let most = -Infinity
+  for (const pts of candidates) {
+    let score = 0
+    const met: Array<[number, number]> = []
+    for (const other of drawn) {
+      for (const c of crossings(pts, other.pts, false, other.closed)) {
+        const angle = crossingAngle(pts, c.ia, other.pts, c.ib)
+        score += angle < SQUARE_ENOUGH ? -6 : 1 + Math.sin(angle)
+        if (met.some(([x, z]) => Math.hypot(x - c.x, z - c.z) < 700)) score -= 4
+        met.push([c.x, c.z])
+      }
+      // Alongside without meeting: sampled sparsely, a point of this road within 160 m of the other and far from any crossing.
+      for (let i = 0; i < pts.length; i += 40) {
+        if (met.some(([x, z]) => Math.hypot(x - pts[i][0], z - pts[i][1]) < 500)) continue
+        for (let j = 0; j < other.pts.length; j += 20) {
+          if (Math.abs(other.pts[j][0] - pts[i][0]) < 160 && Math.abs(other.pts[j][1] - pts[i][1]) < 160) {
+            score -= 0.6
+            break
+          }
+        }
+      }
+    }
+    if (score > most) {
+      most = score
+      best = pts
+    }
   }
+  return best
+}
+
+/** How many ways each cross highway is tried before the best is kept. */
+const WAYS = 9
+
+/**
+ * Where the highways run in plan. Needs no terrain, so the city can be placed along the loop first.
+ * The loop is drawn first; then three highways across the map, two one way and one the other, each
+ * steered to meet the loop and the ones before it squarely and often.
+ */
+export function alignRoads(seed: number): Alignments {
+  const loop = align(loopControl(stream(seed, 'loop')), true, RULES.loopRadius.min)
+  const drawn: Array<{ pts: P[]; closed: boolean }> = [{ pts: loop, closed: true }]
+  const secondaries: P[][] = []
+  for (const [index, alongX] of [[0, true], [1, false], [2, true]] as Array<[number, boolean]>) {
+    const candidates: P[][] = []
+    for (let k = 0; k < WAYS; k++) candidates.push(align(crossControl(stream(seed, 'secondary', index, k), alongX), false, RULES.loopRadius.secondaryMin))
+    const chosen = steer(candidates, drawn)
+    secondaries.push(chosen)
+    drawn.push({ pts: chosen, closed: false })
+  }
+  return { loop, secondaries }
 }
 
 /** City lobes strung along a stretch of the loop, so the track spends about half its length among towers. */
@@ -371,18 +434,18 @@ export function cityAlong(seed: number, loop: P[]): Blob[] {
 }
 
 /**
- * The highways: two that cross the map from edge to edge, and the loop — the track — laid last so
- * that it flies over both. Returned with the loop first.
+ * The highways: three that cross the map from edge to edge, and the loop — the track — laid last so
+ * that it flies over them all. Returned with the loop first.
  */
 export function buildRoads(seed: number, lines: Alignments, terrain: Terrain): { roads: Road[]; crossings: Crossing[] } {
   const found: Crossing[] = []
   const laid: Laid[] = []
-  laid.push(lay('secondary', false, 24, lines.secondaries[0], terrain, 7, laid, 1, found))
-  laid.push(lay('secondary', false, 24, lines.secondaries[1], terrain, 7, laid.slice(), 2, found))
+  // Each goes over those laid before it.
+  lines.secondaries.forEach((line, k) => laid.push(lay('secondary', false, 24, line, terrain, 7, laid.slice(), k + 1, found)))
   const top = lay('loop', true, 32, lines.loop, terrain, 22, laid.slice(), 0, found)
   // `under` was an index into the roads laid so far, which is one less than its place in the result.
   for (const c of found) c.under += 1
-  const roads = [finish(top, terrain), finish(laid[0], terrain), finish(laid[1], terrain)]
+  const roads = [finish(top, terrain), ...laid.map((one) => finish(one, terrain))]
   roads.forEach((road, index) => decay(road, seed, index))
   return { roads, crossings: found }
 }

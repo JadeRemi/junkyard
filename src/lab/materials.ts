@@ -5,9 +5,12 @@ import { concreteSurface, FACADE_TILE_METRES } from '../render/materials/procedu
 import { EARTH_TILE_METRES, earthSurface } from '../render/materials/procedural/earth'
 import { GRIME_TILE_METRES, grimeSurface } from '../render/materials/procedural/grime'
 import { METAL_TILE_METRES, metalSurface } from '../render/materials/procedural/metal'
+import { GLASS_TILE_METRES, glassSurface } from '../render/materials/procedural/glass'
+import { RUBBER_TILE_METRES, rubberSurface } from '../render/materials/procedural/rubber'
+import { ROCK_TILE_METRES, rockSurface } from '../render/materials/procedural/rock'
 import type { TileGenerator } from '../render/materials/procedural/tile'
 
-export type MaterialName = 'board' | 'panel' | 'ribbed' | 'cast' | 'facade' | 'asphalt' | 'earth' | 'sheet' | 'plate' | 'hull' | 'grime'
+export type MaterialName = 'board' | 'panel' | 'ribbed' | 'cast' | 'facade' | 'asphalt' | 'earth' | 'rock' | 'rubber' | 'glass' | 'sheet' | 'plate' | 'hull' | 'grime'
 
 interface Recipe {
   generate: TileGenerator
@@ -25,6 +28,9 @@ const RECIPES: Record<MaterialName, Recipe> = {
   facade: { generate: (i) => concreteSurface('facade', i, FACADE_TILE_METRES), tileMetres: FACADE_TILE_METRES, tone: new Color(0.46, 0.45, 0.43) },
   asphalt: { generate: asphaltSurface, tileMetres: ASPHALT_TILE_METRES, tone: new Color(0.42, 0.42, 0.42) },
   earth: { generate: earthSurface, tileMetres: EARTH_TILE_METRES, tone: new Color(0.36, 0.285, 0.195) },
+  rock: { generate: rockSurface, tileMetres: ROCK_TILE_METRES, tone: new Color(0.53, 0.42, 0.32) },
+  rubber: { generate: rubberSurface, tileMetres: RUBBER_TILE_METRES, tone: new Color(0.085, 0.085, 0.09) },
+  glass: { generate: glassSurface, tileMetres: GLASS_TILE_METRES, tone: new Color(0.1, 0.13, 0.14) },
   sheet: { generate: (i) => metalSurface('sheet', i), tileMetres: METAL_TILE_METRES, tone: new Color(0.3, 0.33, 0.3) },
   plate: { generate: (i) => metalSurface('plate', i), tileMetres: METAL_TILE_METRES, tone: new Color(0.42, 0.2, 0.12) },
   hull: { generate: (i) => metalSurface('plate', i), tileMetres: METAL_TILE_METRES, tone: new Color(0.16, 0.24, 0.3) },

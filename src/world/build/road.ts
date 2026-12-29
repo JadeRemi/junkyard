@@ -10,6 +10,8 @@ export interface RoadMeshes {
   /** What the car can touch: the surface plus the inner faces of parapets and median. */
   collision: { vertices: Float32Array; indices: Uint32Array }
   piers: BoxSoup
+  /** Expansion joints: a narrow steel strip across the deck over each pier, its top just proud of the tarmac. */
+  joints: BoxSoup
 }
 
 const PARAPET = { height: 1.0, width: 0.45 }
@@ -67,14 +69,21 @@ export const EXIT_SPAN = 2
 export interface Openings {
   left: Set<number>
   right: Set<number>
+  /** Stations where the divider down the middle is missing. */
+  median: Set<number>
 }
 
 /** The openings every road needs for the exits onto it. */
-export function openingsFor(roads: Road[], exits: Array<{ road: number; station: number; side: 1 | -1 }>): Openings[] {
-  const all = roads.map(() => ({ left: new Set<number>(), right: new Set<number>() }))
+export function openingsFor(roads: Road[], exits: Array<{ road: number; station: number; side: 1 | -1; span?: number }>): Openings[] {
+  const all = roads.map((road) => {
+    const median = new Set<number>()
+    for (const [a, b] of road.gaps ?? []) for (let i = a; i < b; i++) median.add(i)
+    return { left: new Set<number>(), right: new Set<number>(), median }
+  })
   for (const exit of exits) {
     const road = roads[exit.road]
-    for (let k = -EXIT_SPAN; k < EXIT_SPAN; k++) {
+    const span = exit.span ?? EXIT_SPAN
+    for (let k = -span; k < span; k++) {
       const i = exit.station + k
       if (i >= 0 && i < road.count) (exit.side > 0 ? all[exit.road].right : all[exit.road].left).add(i)
     }
@@ -87,6 +96,7 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
   const structure = new Strip()
   const hit = new Strip()
   const piers = new BoxSoup()
+  const joints = new BoxSoup()
   const half = road.width / 2
   const divided = road.kind === 'loop'
   const last = road.closed ? road.count : road.count - 1
@@ -94,10 +104,24 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
   const at = (f: ReturnType<typeof frame>, across: number, rise: number): number[] => [f.x + f.rx * across, f.y + f.slope * across + rise, f.z + f.rz * across]
   const depthAt = (i: number): number => (road.carriage[i % road.count] === 3 ? 2.4 : 2.3)
 
+  // A span that has come down: a slab in one piece, still hanging on its pier at one end, its other end on the ground,
+  // rolled a little to one side as it fell.
+  const fallIn = (i: number): [number, number] | null => road.fallen?.find(([a, b]) => i >= a && i < b) ?? null
+  const dropped = (f: ReturnType<typeof frame>, i: number, [a, b]: [number, number]): ReturnType<typeof frame> => {
+    const foot = sampleGrid(terrain, terrain.height, road.x[b], road.z[b]) + depthAt(b) + 0.35
+    const t = (i - a) / (b - a)
+    const roll = (a % 2 === 0 ? 1 : -1) * 0.055
+    return { ...f, y: road.y[a] + (foot - road.y[a]) * t, slope: f.slope + roll * Math.min(1, t * 4) }
+  }
   let f0 = frame(road, 0)
   for (let i = 0; i < last; i++) {
     const j = (i + 1) % road.count
-    const f1 = frame(road, j)
+    let f1 = frame(road, j)
+    const fall = fallIn(i)
+    if (fall) {
+      f0 = dropped(frame(road, i), i, fall)
+      f1 = dropped(f1, j, fall)
+    } else if (i > 0 && fallIn(i - 1)) f0 = frame(road, i)
     const v0 = i * road.spacing
     const v1 = (i + 1) * road.spacing
     const d0 = depthAt(i)
@@ -111,30 +135,34 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
     const outer = half + PARAPET.width
     // Where a lane comes on, the parapet is left out and the deck runs level to its outer edge.
     const chain: Array<[number, number, number, number, boolean]> = [
-      ...((open?.left.has(i)
+      ...((open?.left.has(i) || fall
         ? [
             [-outer, -1, -outer, 0, false],
             [-outer, 0, -half, 0, true],
           ]
         : [
-            [-outer, -1, -outer, PARAPET.height, false],
-            [-outer, PARAPET.height, -half, PARAPET.height, false],
+            [-outer, -1, -outer, PARAPET.height, true],
+            [-outer, PARAPET.height, -half, PARAPET.height, true],
             [-half, PARAPET.height, -half, 0, true],
           ]) as Array<[number, number, number, number, boolean]>),
-      ...((open?.right.has(i)
+      ...((open?.right.has(i) || fall
         ? [
             [half, 0, outer, 0, true],
             [outer, 0, outer, -1, false],
           ]
         : [
             [half, 0, half, PARAPET.height, true],
-            [half, PARAPET.height, outer, PARAPET.height, false],
-            [outer, PARAPET.height, outer, -1, false],
+            [half, PARAPET.height, outer, PARAPET.height, true],
+            [outer, PARAPET.height, outer, -1, true],
           ]) as Array<[number, number, number, number, boolean]>),
       [outer, -1, -outer, -1, false],
     ]
-    if (divided) {
-      chain.push([-MEDIAN.half, 0, -MEDIAN.half, MEDIAN.height, true], [-MEDIAN.half, MEDIAN.height, MEDIAN.half, MEDIAN.height, false], [MEDIAN.half, MEDIAN.height, MEDIAN.half, 0, true])
+    if (divided && !open?.median.has(i)) {
+      chain.push([-MEDIAN.half, 0, -MEDIAN.half, MEDIAN.height, true], [-MEDIAN.half, MEDIAN.height, MEDIAN.half, MEDIAN.height, true], [MEDIAN.half, MEDIAN.height, MEDIAN.half, 0, true])
+    }
+    // Where the divider stops and starts again it shows a broken end, not the inside of a shell.
+    if (divided && open && open.median.has(i) !== open.median.has(j)) {
+      piers.addTurned(f1.x, f1.y + MEDIAN.height / 2, f1.z, MEDIAN.half * 2, MEDIAN.height, 0.2, Math.atan2(-f1.rz, f1.rx))
     }
     let u = 0
     for (const [a0, r0, a1, r1, solid] of chain) {
@@ -149,16 +177,59 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
       u += run
     }
 
-    // A pier every 40 m wherever the deck is in the air.
-    if (road.carriage[i] === 3 && i % 10 === 0) {
+    // What makes a bridge read as one. Along the deck: a steel rail on posts above each parapet.
+    const yaw = Math.atan2(-f0.rz, f0.rx)
+    if (road.carriage[i] === 3 && !fall) {
+      for (const side of [-1, 1]) {
+        const across = side * (half + PARAPET.width / 2)
+        const px = f0.x + f0.rx * across
+        const pz = f0.z + f0.rz * across
+        const py = f0.y + f0.slope * across + PARAPET.height
+        if (i % 2 === 0) piers.addTurned(px, py + 0.22, pz, 0.1, 0.44, 0.1, yaw)
+        const qx = f1.x + f1.rx * across
+        const qz = f1.z + f1.rz * across
+        const qy = f1.y + f1.slope * across + PARAPET.height
+        // The rail runs from the top of one post to the top of the next: up a hill it climbs with the road, and
+        // round a bend it turns with it, so each length meets the one before.
+        const run = Math.hypot(qx - px, qz - pz)
+        piers.addTurned((px + qx) / 2, (py + qy) / 2 + 0.42, (pz + qz) / 2, 0.07, 0.07, Math.hypot(run, qy - py) + 0.06, Math.atan2(px - qx, pz - qz), Math.atan2(qy - py, run))
+      }
+    }
+    // At each end of the span: an abutment, a wall of concrete the deck lands on, with wings holding back the fill.
+    const before = road.carriage[Math.max(0, i - 1)]
+    const after = road.carriage[j]
+    if ((road.carriage[i] === 3) !== (after === 3) || (i === 0 && before === 3)) {
+      const ground = sampleGrid(terrain, terrain.height, f1.x, f1.z)
+      const under = f1.y - d1
+      if (under - ground > 0.6) {
+        const tall = under - ground + 1.5
+        piers.addTurned(f1.x, ground - 1.5 + tall / 2, f1.z, road.width + 3.2, tall, 3.2, yaw)
+        piers.addTurned(f1.x, under + 0.25, f1.z, road.width + 3.6, 0.5, 3.8, yaw)
+        for (const side of [-1, 1]) {
+          const across = side * (half + 2.6)
+          piers.addTurned(f1.x + f1.rx * across, ground - 1.5 + (tall + 1.6) / 2, f1.z + f1.rz * across, 1, tall + 1.6, 9, yaw + side * 0.5)
+        }
+      }
+    }
+    // A pier every 40 m wherever the deck is in the air, and over each pier a joint across the deck.
+    if (fall && j === fall[1]) {
+      // The standing deck beyond ends in a broken face; so does the low end of the slab lying on the ground.
+      const edge = frame(road, j)
+      piers.addTurned(edge.x, edge.y - d1 / 2, edge.z, road.width + PARAPET.width * 2, d1, 0.5, yaw)
+      piers.addTurned(f1.x, f1.y - d1 / 2, f1.z, road.width + PARAPET.width * 2, d1, 0.5, yaw)
+    }
+    if (road.carriage[i] === 3 && i % 10 === 0 && !(fall && i > fall[0])) {
       const ground = sampleGrid(terrain, terrain.height, f0.x, f0.z)
       const top = f0.y - d0
       if (top - ground > 2) {
         for (const across of divided ? [-half * 0.5, half * 0.5] : [0]) {
           const px = f0.x + f0.rx * across
           const pz = f0.z + f0.rz * across
-          piers.add(px - 1.4, ground - 1, pz - 1.4, px + 1.4, top - 0.9, pz + 1.4)
-          piers.add(px - 2.6, top - 0.9, pz - 2.6, px + 2.6, top, pz + 2.6)
+          // A column with a footing showing at the ground and a cap that spreads to carry the deck.
+          piers.addTurned(px, ground - 0.2, pz, 4.4, 1.6, 4.4, yaw)
+          piers.addTurned(px, (ground - 1 + top - 1.1) / 2, pz, 2.6, top - 1.1 - (ground - 1), 2.2, yaw)
+          piers.addTurned(px, top - 0.8, pz, divided ? half * 0.92 : road.width * 0.86, 0.7, 2.8, yaw)
+          piers.addTurned(px, top - 0.22, pz, divided ? half * 0.98 : road.width * 0.94, 0.45, 3.2, yaw)
         }
       }
     }
@@ -169,6 +240,7 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
     structure: structure.arrays(),
     collision: { vertices: new Float32Array(hit.positions), indices: new Uint32Array(hit.indices) },
     piers,
+    joints,
   }
 }
 
@@ -268,7 +340,16 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [])
   const half = lane.width / 2
   const ramps = joins.map((join) => {
     const f = frame(join.road, join.station)
-    const edge = join.road.width / 2 + PARAPET.width
+    // How far along the lane the highway's outer edge is: further, the more slanted the lane leaves.
+    let edge = join.road.width / 2 + PARAPET.width
+    for (let k = 1; k < Math.min(60, lane.count); k++) {
+      const p = join.end === 0 ? k : lane.count - 1 - k
+      let least = Infinity
+      for (let j = Math.max(0, join.station - 60); j <= Math.min(join.road.count - 1, join.station + 60); j++) least = Math.min(least, Math.hypot(join.road.x[j] - lane.x[p], join.road.z[j] - lane.z[p]))
+      if (least < join.road.width / 2 + PARAPET.width) continue
+      edge = k * lane.spacing
+      break
+    }
     const foot = join.end === 0 ? Math.min(lane.count - 1, Math.round((edge + RAMP.least) / lane.spacing)) : Math.max(0, lane.count - 1 - Math.round((edge + RAMP.least) / lane.spacing))
     const drop = Math.max(0, f.y - sampleGrid(terrain, terrain.height, lane.x[foot], lane.z[foot]))
     return { end: join.end, deck: f.y + 0.03, edge, length: Math.max(RAMP.least, drop * RAMP.perMetre) }
