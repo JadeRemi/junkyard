@@ -146,6 +146,11 @@ export class CityLod {
   detailer: Detailer | null = null
   private making: { chunk: Chunk; next: number; into: Record<Skin, BoxSoup> } | null = null
 
+  /** Whether a square of the city is being built in full at this moment. */
+  get busy(): boolean {
+    return this.making !== null
+  }
+
   /**
    * The plainest buildings — most of the city — are held as banded masses, and built in full only for the chunks
    * the eye is in or beside: a couple of buildings a frame into a chunk's worth of boxes, swapped in for the

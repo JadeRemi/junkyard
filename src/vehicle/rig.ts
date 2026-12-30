@@ -24,6 +24,20 @@ interface Shed {
   home: { parent: Object3D; position: Vector3; quaternion: Quaternion }
 }
 
+/** How the headlamps are set: as they come, thrown far down the road, or dipped. */
+export type BeamMode = 'normal' | 'far' | 'dim'
+export const BEAM_MODES: BeamMode[] = ['normal', 'far', 'dim']
+/**
+ * Each setting: how bright, how far the light is let reach, how wide the cone, how quickly it falls off, how far the
+ * beam is aimed below level thirty metres out, and how bright the lamps themselves look. Far is a narrower beam
+ * aimed higher that carries twice as far, and only a little brighter where it lands near the car.
+ */
+export const BEAMS: Record<BeamMode, { candela: number; reach: number; angle: number; decay: number; drop: number; glow: number }> = {
+  normal: { candela: 340, reach: 170, angle: 0.46, decay: 1.6, drop: 0.85, glow: 5 },
+  far: { candela: 430, reach: 360, angle: 0.34, decay: 1.25, drop: 0.3, glow: 6.5 },
+  dim: { candela: 130, reach: 90, angle: 0.5, decay: 1.7, drop: 1.5, glow: 2.2 },
+}
+
 /** The car as it is seen: bodywork that dents, wheels that steer, spin and ride their springs, lights, and what falls off. */
 const AIM = new Vector3()
 const INVERSE = new Quaternion()
@@ -169,6 +183,8 @@ export class CarRig {
     }
   }
 
+  private beamMode: BeamMode = 'normal'
+
   /** Whether the bar is on: a blow to the nose lands on it and not on the bodywork. */
   barFitted = false
 
@@ -283,14 +299,22 @@ export class CarRig {
   }
 
   /** Headlights and tail lights, 0 off .. 1 full; `braking` flares the tails. */
-  lights(level: number, braking: boolean): void {
-    if (Math.abs(level - this.lit) > 0.005) {
+  lights(level: number, braking: boolean, mode: BeamMode = 'normal'): void {
+    if (Math.abs(level - this.lit) > 0.005 || mode !== this.beamMode) {
       this.lit = level
-      for (const beam of this.beams) {
-        beam.intensity = 340 * level
+      this.beamMode = mode
+      const b = BEAMS[mode]
+      this.beams.forEach((beam, k) => {
+        beam.intensity = b.candela * level
+        beam.distance = b.reach
+        beam.angle = b.angle
+        beam.decay = b.decay
         beam.visible = level > 0.01
-      }
-      this.body.headlamps.emissiveIntensity = 5 * level
+        // Far, the beams are lifted to look down the road; dipped, they fall short in front of the car.
+        const [x, y, z] = this.body.beams[k]
+        beam.target.position.set(x * 0.6, y - b.drop, z - 30)
+      })
+      this.body.headlamps.emissiveIntensity = b.glow * level
     }
     this.body.tails.emissiveIntensity = braking ? 7 : 1.6 * level
   }

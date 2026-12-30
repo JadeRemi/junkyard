@@ -23,6 +23,7 @@ import {
 import type { MaterialSet } from '../render/materials/procedural/bake'
 import { worn } from '../vehicle/paint'
 import type { Drone, DroneKind, Fleet } from './fleet'
+import { SLING } from './sling'
 
 type Part = 'hull' | 'dark' | 'disc' | 'beacon' | 'eye'
 
@@ -98,6 +99,9 @@ function hauler(): Kit {
 
 /** How far off a drone of ordinary size is still drawn, metres. */
 const SEEN = 900
+/** The most rockets and grenades drawn at once. */
+const SHELLS = 64
+const UP = new Vector3(0, 1, 0)
 
 /** Draws the whole fleet: one instanced mesh per material per kind of drone, however many there are. */
 export class FleetRig {
@@ -112,6 +116,16 @@ export class FleetRig {
   private readonly lean = new Euler(0, 0, 0, 'YXZ')
   private readonly at = new Vector3()
   private readonly size = new Vector3(1, 1, 1)
+  /** What the kinds carry: crates, the dark boxes of pods and chain links, grenade drums, and whatever is in the air. */
+  private readonly crates: InstancedMesh
+  private readonly boxes: InstancedMesh
+  private readonly drums: InstancedMesh
+  private readonly shells: InstancedMesh
+  private readonly fleet: Fleet
+  private readonly local = new Matrix4()
+  private readonly placed = new Matrix4()
+  private readonly along = new Vector3()
+  private readonly spin = new Quaternion()
 
   constructor(scene: Scene, fleet: Fleet, grime: MaterialSet) {
     const hull = worn(0x4a5148, grime, 0.6, 0.35, 0.8)
@@ -142,6 +156,21 @@ export class FleetRig {
       }
       this.sets.set(kind, { meshes, discs, drones })
     }
+    this.fleet = fleet
+    const carriers = fleet.drones.filter((d) => d.sling).length
+    const make = (geometry: BoxGeometry | CylinderGeometry, material: Material, count: number): InstancedMesh => {
+      const mesh = new InstancedMesh(geometry, material, Math.max(1, count))
+      mesh.castShadow = true
+      mesh.frustumCulled = false
+      mesh.count = 0
+      scene.add(mesh)
+      return mesh
+    }
+    this.crates = make(new BoxGeometry(1, 1, 1), worn(0x6b4a2c, grime, 0.7, 0.3, 0.9), carriers)
+    this.boxes = make(new BoxGeometry(1, 1, 1), dark, carriers * (SLING.links + 4) + fleet.drones.filter((d) => d.role === 'rocket').length * 2)
+    this.drums = make(new CylinderGeometry(0.5, 0.5, 1, 14), dark, fleet.drones.filter((d) => d.role === 'grenade').length)
+    this.shells = make(new CylinderGeometry(0.5, 0.5, 1, 8), hull, SHELLS)
+
     // The cone: seen from outside as a faint shaft, brighter toward the lamp.
     const shaft = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: 2, blending: AdditiveBlending })
     shaft.colorNode = color(0xcfdcff)
@@ -154,7 +183,74 @@ export class FleetRig {
     scene.add(this.lamp, this.lamp.target, this.cone)
   }
 
+  /** A box or a drum fixed to a drone: at a place in the drone's own frame, of a size, turned with it. */
+  private fix(mesh: InstancedMesh, x: number, y: number, z: number, sx: number, sy: number, sz: number): void {
+    this.local.makeScale(sx, sy, sz).setPosition(x, y, z)
+    mesh.setMatrixAt(mesh.count++, this.placed.multiplyMatrices(this.matrix, this.local))
+  }
+
+  /** A box from one point to another, as thick as given: a link of chain, a rocket. */
+  private span(mesh: InstancedMesh, a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }, thick: number, axis: Vector3): void {
+    this.along.set(b.x - a.x, b.y - a.y, b.z - a.z)
+    const long = this.along.length() || 1e-6
+    this.spin.setFromUnitVectors(axis, this.along.divideScalar(long))
+    this.placed.compose(this.at.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2), this.spin, this.size.set(axis.x === 0 ? thick : long, axis.y === 0 ? thick : long, axis.z === 0 ? thick : long))
+    mesh.setMatrixAt(mesh.count++, this.placed)
+  }
+
+  /**
+   * What the kinds carry, and what is in the air: a carrier's chain and crate, a rocket craft's pods, a grenadier's
+   * drum; and every rocket and grenade on its way.
+   */
+  private kit(eye: { x: number; y: number; z: number } | null, flying: ReadonlyArray<{ kind: 'rocket' | 'grenade'; x: number; y: number; z: number; vx: number; vy: number; vz: number }>): void {
+    this.crates.count = this.boxes.count = this.drums.count = this.shells.count = 0
+    for (const d of this.fleet.drones) {
+      if (d.role === 'plain' || d.role === 'dodger') continue
+      const s = d.state
+      if (eye && Math.hypot(s.x - eye.x, s.y - eye.y, s.z - eye.z) > SEEN * Math.max(1, d.scale)) continue
+      this.lean.set(-s.pitch, -s.yaw, -s.roll)
+      this.turn.setFromEuler(this.lean)
+      this.matrix.compose(this.at.set(s.x, s.y, s.z), this.turn, this.size.setScalar(d.scale))
+      if (d.role === 'rocket') {
+        // A pod either side, under the arms, pointing the way it faces.
+        for (const side of [-1, 1]) this.fix(this.boxes, side * 0.95, -0.34, -0.1, 0.34, 0.3, 1.5)
+      } else if (d.role === 'grenade') {
+        // A drum under its belly, on its side.
+        this.local.makeRotationZ(Math.PI / 2).scale(this.size.set(0.34, 0.42, 0.34)).setPosition(0, -0.2, 0)
+        this.drums.setMatrixAt(this.drums.count++, this.placed.multiplyMatrices(this.matrix, this.local))
+      } else if (d.sling) {
+        const points = d.sling.points
+        for (let i = 0; i < points.length - 1; i++) this.span(this.boxes, points[i], points[i + 1], i % 2 === 0 ? 0.075 : 0.05, UP)
+        // The crate hangs the way the last of the chain hangs, and keeps the craft's own heading.
+        const last = points[points.length - 1]
+        const above = points[points.length - 2]
+        this.along.set(above.x - last.x, above.y - last.y, above.z - last.z).normalize()
+        this.spin.setFromUnitVectors(UP, this.along)
+        this.turn.setFromAxisAngle(UP, -s.yaw).premultiply(this.spin)
+        this.placed.compose(this.at.set(last.x, last.y, last.z), this.turn, this.size.set(...SLING.crate))
+        this.crates.setMatrixAt(this.crates.count++, this.placed)
+        // Four short legs of chain from the hook's end down to the crate's top corners.
+        for (const [cx, cz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          this.down.set((cx * SLING.crate[0]) / 2.2, SLING.crate[1] / 2, (cz * SLING.crate[2]) / 2.2).applyQuaternion(this.turn).add(this.at)
+          this.span(this.boxes, { x: above.x, y: above.y, z: above.z }, this.down, 0.04, UP)
+        }
+      }
+    }
+    for (const shell of flying) {
+      if (this.shells.count >= SHELLS) break
+      const speed = Math.hypot(shell.vx, shell.vy, shell.vz) || 1
+      const long = shell.kind === 'rocket' ? 1.1 : 0.16
+      const thick = shell.kind === 'rocket' ? 0.14 : 0.13
+      const hx = (shell.vx / speed) * long * 0.5
+      const hy = (shell.vy / speed) * long * 0.5
+      const hz = (shell.vz / speed) * long * 0.5
+      this.span(this.shells, { x: shell.x - hx, y: shell.y - hy, z: shell.z - hz }, { x: shell.x + hx, y: shell.y + hy, z: shell.z + hz }, thick, UP)
+    }
+    for (const mesh of [this.crates, this.boxes, this.drums, this.shells]) mesh.instanceMatrix.needsUpdate = true
+  }
+
   set visible(visible: boolean) {
+    for (const mesh of [this.crates, this.boxes, this.drums, this.shells]) mesh.visible = visible
     for (const set of this.sets.values()) {
       for (const mesh of set.meshes) mesh.visible = visible
       if (set.discs) set.discs.visible = visible
@@ -170,7 +266,8 @@ export class FleetRig {
    * turns; one that has stopped shows its blades. `night` 0..1 and where the car is decide the
    * searchlight: after dark the scout that is watching the car lights it.
    */
-  update(night = 0, car: { x: number; y: number; z: number } | null = null, eye: { x: number; y: number; z: number } | null = null): void {
+  update(night = 0, car: { x: number; y: number; z: number } | null = null, eye: { x: number; y: number; z: number } | null = null, flying: ReadonlyArray<{ kind: 'rocket' | 'grenade'; x: number; y: number; z: number; vx: number; vy: number; vz: number }> = []): void {
+    this.kit(eye, flying)
     let watcher: Drone | null = null
     for (const { meshes, discs, drones } of this.sets.values()) {
       // Only those near enough to be more than a speck are drawn at all: the rest of the fleet is somewhere over

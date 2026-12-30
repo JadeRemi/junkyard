@@ -3,7 +3,7 @@ import type RAPIER from '@dimforge/rapier3d-compat'
 import { BufferAttribute, BufferGeometry, DoubleSide, Euler, Group, InstancedMesh, Matrix4, Mesh, MeshStandardNodeMaterial, Quaternion, Vector3, type Material } from 'three/webgpu'
 import type { F, V3 } from '../render/materials/procedural/noise'
 import type { MeshArrays } from '../world/build/boxes'
-import { cactus, cactusStump, creosote, juniper, juniperStump, yucca } from '../world/build/plants'
+import { cactus, cactusStump, creosote, juniper, juniperStump, reed, yucca } from '../world/build/plants'
 import { boulder, shrub, shrubMound, tuft, type Rock } from '../world/build/rock'
 import { SCATTER, type Strewer } from '../world/gen/scatter'
 
@@ -38,6 +38,7 @@ const KINDS: Array<{ fine: () => MeshArrays; far: () => MeshArrays; near: number
   { fine: () => juniper(149), far: () => juniper(149, true), near: 120, reach: 640, most: [70, 700], trunk: [0.06, 0.5], stump: () => juniperStump(149), fells: 12 },
   { fine: () => yucca(163), far: () => yucca(163, true), near: 60, reach: 300, most: [260, 900] },
   { fine: () => cactus(177), far: () => cactus(177, true), near: 90, reach: 520, most: [140, 700], trunk: [0.09, 1], stump: () => cactusStump(177), fells: 5 },
+  { fine: () => reed(191), far: () => reed(191, true), near: 70, reach: 340, most: [900, 2600] },
 ]
 /** Most squares of each kind strewn in one frame. */
 const ROCK_CELLS = 4

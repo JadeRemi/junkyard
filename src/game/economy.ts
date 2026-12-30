@@ -7,6 +7,7 @@ export const PRICES = {
   chains: 90,
   jet: 260,
   leap: 180,
+  floats: 220,
 } as const
 
 export type Upgrade = keyof typeof PRICES
@@ -47,6 +48,7 @@ export const UPGRADE_LABELS: Record<Upgrade, string> = {
   chains: 'Chains',
   jet: 'Jet',
   leap: 'Leap',
+  floats: 'Floats',
 }
 
 export const UPGRADE_NOTES: Record<Upgrade, string> = {
@@ -54,6 +56,7 @@ export const UPGRADE_NOTES: Record<Upgrade, string> = {
   chains: 'Half as much grip again on loose ground, a little less on tarmac',
   jet: 'A hard push for two and a half seconds, then a wait',
   leap: 'Throws the car over what is in its way',
+  floats: 'In water, hold the leap key: the car comes up, floats and drives itself forward',
 }
 
 export const SCRAP = {
@@ -88,7 +91,7 @@ export class Wallet {
   scrap = SCRAP.start
   private readonly bought = new Set<string>()
 
-  /** `all`: every upgrade is owned without being bought. */
+  /** `all`: every upgrade, paint and body part is owned without being bought. */
   constructor(private readonly all = false) {}
 
   owns(upgrade: Upgrade): boolean {
@@ -97,7 +100,7 @@ export class Wallet {
 
   /** Whether a paint or a body part is owned: named `paint:<id>` or `body:<part>`. What costs nothing is owned from the start. */
   has(thing: string): boolean {
-    return this.bought.has(thing) || priceOf(thing) === 0
+    return this.all || this.bought.has(thing) || priceOf(thing) === 0
   }
 
   /** Pays for a paint or a body part if it can be paid for; true if it is owned afterwards. */

@@ -224,6 +224,24 @@ function sprinkle(out: Samples, rate: number, rnd: () => number, perSecond: numb
   }
 }
 
+/** Scraps of noise at random moments, each a millisecond or two and none with a pitch: grit and small stones thrown about. */
+function grit(out: Samples, rate: number, rnd: () => number, perSecond: number, gain: number): void {
+  const count = Math.round((out.length / rate) * perSecond)
+  for (let n = 0; n < count; n++) {
+    const from = Math.floor(rnd() * (out.length - rate * 0.02))
+    const long = Math.floor(rate * (0.0006 + rnd() * 0.002))
+    // How dull each is differs: a low-pass of its own, so no two sound alike and none rings.
+    const dull = 0.25 + rnd() * 0.6
+    const loud = gain * (0.25 + rnd() * 0.75)
+    let held = 0
+    for (let i = 0; i < long; i++) {
+      held += (rnd() * 2 - 1 - held) * dull
+      const shape = Math.sin((Math.PI * i) / long)
+      out[from + i] += held * shape * shape * loud
+    }
+  }
+}
+
 /** A gun's report: the crack, the body of it, the thump in the chest, and the air answering for a moment after. */
 function report(rate: number, rnd: () => number, size: number): Samples {
   const crack = shaped(rate, 0.5, rnd, [new Filter('high', rate, 1800 / size)], (t) => Math.exp(-t / 0.012) * (t < 0.0006 ? t / 0.0006 : 1))
@@ -262,7 +280,9 @@ export function synthesize(file: string, rate: number): Samples | null {
       return rush(rate, 3, rnd, [[620, 0.8, 1], [1350, 1.1, 0.7], [2600, 1.4, 0.3]], 0.12, 120, 5200)
     case 'tyres-gravel': {
       const out = rush(rate, 3, rnd, [[380, 0.7, 1], [900, 0.9, 0.7]], 0.18, 90, 3600)
-      sprinkle(out, rate, rnd, 60, [1400, 5200], 0.5)
+      // Stones under the tread: each a scrap of noise a millisecond or two long, with no note of its own. (They were
+      // short pure tones at random pitches, and at speed the tyres played them like a row of hollow bones.)
+      grit(out, rate, rnd, 110, 0.2)
       return level(out, 0.8)
     }
     case 'tyres-wet':
@@ -296,8 +316,46 @@ export function synthesize(file: string, rate: number): Samples | null {
     }
     case 'leap':
       return level(mixed([struck(rate, 0.6, [[86 - take * 6, 1, 0.09], [43, 0.7, 0.14]]), 1], [shaped(rate, 0.6, rnd, [new Filter('high', rate, 2600)], (t) => Math.exp(-t / 0.1) * Math.min(1, t / 0.008)), 0.5], [shaped(rate, 0.6, rnd, [new Filter('band', rate, 300, 1)], decay(0.05)), 0.8]))
+    case 'rocket-launch': {
+      // A rocket leaving its rail: the bang of the motor lighting, then its roar going away, thinning as it goes.
+      const seconds = 1.5
+      const roar = shaped(rate, seconds, rnd, [new Filter('band', rate, 520 + take * 60, 0.5), new Filter('low', rate, 4200)], (t) => Math.min(1, t / 0.02) * Math.exp(-t / 0.5))
+      const hiss = shaped(rate, seconds, rnd, [new Filter('high', rate, 2600)], (t) => Math.min(1, t / 0.05) * Math.exp(-t / 0.32))
+      const kick = struck(rate, seconds, [[74 + take * 6, 1, 0.09], [130, 0.5, 0.05]])
+      return level(mixed([roar, 1.2], [hiss, 0.6], [kick, 0.9]))
+    }
+    case 'grenade-throw':
+      // A grenade thrown from a tube: a hollow thump and the snap of the spring behind it.
+      return level(mixed([struck(rate, 0.35, [[150 + take * 14, 1, 0.045], [310, 0.4, 0.02]]), 1], [shaped(rate, 0.35, rnd, [new Filter('band', rate, 1300, 0.7)], decay(0.012)), 0.6]))
+    case 'river': {
+      // Water going by: its low run, the wash of it over stones, and the small sounds of its surface — none with a pitch.
+      const out = rush(rate, 4, rnd, [[260, 0.6, 1], [820, 0.8, 0.8], [2300, 0.9, 0.45]], 0.16, 70, 6000)
+      grit(out, rate, rnd, 80, 0.12)
+      return level(out, 0.8)
+    }
+    case 'wade': {
+      // A car pushing through water: the wash thrown off its nose and what falls back.
+      const out = rush(rate, 3, rnd, [[700, 0.7, 1], [2100, 0.8, 0.9], [4600, 1, 0.5]], 0.22, 200, 0)
+      grit(out, rate, rnd, 160, 0.22)
+      return level(out, 0.8)
+    }
+    case 'fence':
+      // Wire mesh run down: its whole length rattling against its posts, a post going, the wire singing out after.
+      return level(mixed([shaped(rate, 0.9, rnd, [new Filter('band', rate, 3100 + take * 300, 1.4), new Filter('high', rate, 900)], (t) => Math.min(1, t / 0.004) * Math.exp(-t / 0.16) * (0.6 + 0.4 * Math.sin(t * 190))), 1], [struck(rate, 0.9, [[210 + take * 20, 0.6, 0.05]]), 0.6], [shaped(rate, 0.9, rnd, [new Filter('low', rate, 500)], decay(0.05)), 0.7]))
     case 'landing':
-      return level(mixed([struck(rate, 0.7, [[58 + take * 5, 1, 0.1], [97, 0.5, 0.06]]), 1.2], [shaped(rate, 0.7, rnd, [new Filter('low', rate, 420)], decay(0.07)), 1], [struck(rate, 0.7, [[640 + take * 90, 0.25, 0.05], [1480, 0.12, 0.03]], [[0.03, 1], [0.12, 0.5]]), 0.5]))
+      // Tyres and springs taking the car's weight: a low thump and the slap of rubber, and nothing in it that rings.
+      return level(mixed([struck(rate, 0.7, [[58 + take * 5, 1, 0.1], [97, 0.5, 0.06]]), 1.2], [shaped(rate, 0.7, rnd, [new Filter('low', rate, 420)], decay(0.07)), 1], [shaped(rate, 0.7, rnd, [new Filter('band', rate, 900 + take * 120, 0.8), new Filter('low', rate, 2400)], (t) => Math.exp(-t / 0.035) * Math.min(1, t / 0.004)), 0.45]))
+    case 'thump':
+      // The car coming down hard on the ground, or its underside meeting it: a dead blow, earth and rubber, no metal.
+      return level(mixed([struck(rate, 0.6, [[46 + take * 6, 1, 0.12], [82 + take * 5, 0.6, 0.07]]), 1.3], [shaped(rate, 0.6, rnd, [new Filter('low', rate, 300)], decay(0.09)), 1.1], [shaped(rate, 0.6, rnd, [new Filter('band', rate, 1500, 0.5), new Filter('low', rate, 3200)], (t) => Math.exp(-t / 0.05) * Math.min(1, t / 0.006)), 0.35]))
+    case 'plant': {
+      // Something that grew, broken through: stems snapping one after another in the first tenth of a second, the
+      // rush of what it was made of being torn, and a soft blow under both.
+      const out = mixed([shaped(rate, 0.6, rnd, [new Filter('band', rate, 1700 + take * 250, 0.5), new Filter('high', rate, 500)], (t) => Math.exp(-t / 0.09) * Math.min(1, t / 0.005)), 1], [shaped(rate, 0.6, rnd, [new Filter('low', rate, 260)], decay(0.06)), 0.9])
+      grit(out, rate, rnd, 240, 0.5)
+      for (let i = Math.floor(rate * 0.16); i < out.length; i++) out[i] *= Math.exp(-(i / rate - 0.16) / 0.07)
+      return level(out, 0.8)
+    }
     case 'blow':
       return clang(rate, rnd, 170 + take * 45, 1.1, 0.32)
     case 'shift':

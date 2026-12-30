@@ -75,6 +75,8 @@ export class NavGraph {
 
   /** The shortest way through the graph from one node to another, as node indices; empty if there is none. */
   route(from: number, to: number): number[] {
+    // Asked from nowhere, or to nowhere — a place that is not a number has no nearest node — there is no way.
+    if (!(from >= 0 && to >= 0 && from < this.nodes.length && to < this.nodes.length)) return []
     if (from === to) return [from]
     const count = this.nodes.length
     const cost = new Float32Array(count).fill(Infinity)
@@ -136,7 +138,12 @@ export class NavGraph {
     }
     if (came[to] < 0) return []
     const path = [to]
-    while (path[0] !== from) path.unshift(came[path[0]])
+    // Back along the way it came — and never further than there are nodes: a chain that does not lead home is no route.
+    while (path[0] !== from) {
+      const back = came[path[0]]
+      if (back === undefined || back < 0 || path.length > count) return []
+      path.unshift(back)
+    }
     return path
   }
 

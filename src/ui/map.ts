@@ -8,6 +8,8 @@ export class MapScreen {
   travel: ReadonlyArray<{ id: number; x: number; z: number; label: string; known: boolean }> = []
   /** The fog of war as a picture of the whole map, or null when there is none. */
   fog: HTMLCanvasElement | null = null
+  /** Ground where a car is likely to be set upon: shown as the faintest of stains, over the fog as well, since it is hearsay and not something seen. */
+  hostile: Array<{ x: number; z: number; radius: number }> = []
   /** Called when the player has chosen a point and asked to go. Answers with why not, if it cannot be done now. */
   onTravel: (id: number) => string | null = () => null
   private chosen = -1
@@ -390,6 +392,19 @@ export class MapScreen {
     if (this.fog) {
       ctx.imageSmoothingEnabled = true
       ctx.drawImage(this.fog, 0, 0, MAP_PIXELS, MAP_PIXELS)
+    }
+    for (const zone of this.hostile) {
+      const px = toMap(this.world, zone.x)
+      const py = toMap(this.world, zone.z)
+      const r = (zone.radius / this.world.size) * MAP_PIXELS
+      const stain = ctx.createRadialGradient(px, py, r * 0.2, px, py, r)
+      stain.addColorStop(0, 'rgba(236, 106, 69, 0.13)')
+      stain.addColorStop(0.75, 'rgba(236, 106, 69, 0.09)')
+      stain.addColorStop(1, 'rgba(236, 106, 69, 0)')
+      ctx.fillStyle = stain
+      ctx.beginPath()
+      ctx.arc(px, py, r, 0, Math.PI * 2)
+      ctx.fill()
     }
   }
 }

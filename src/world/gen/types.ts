@@ -1,5 +1,7 @@
 import type { District } from './districts'
 import type { Container } from './containers'
+import type { Ramp } from './ramps'
+import type { Span } from './spans'
 import type { Obstacle } from './obstacles'
 import type { Water } from './water'
 
@@ -110,6 +112,11 @@ export interface Track {
   x: Float32Array
   y: Float32Array
   z: Float32Array
+  /** An old road that came to a face is in pieces: which this is, counted from the site; and whether it is the one that reaches a road. */
+  piece?: number
+  last?: boolean
+  /** Given, which of its stations are on a climb up a face, where the hillside was cut into a shelf for it: 1 there, 0 elsewhere. */
+  shelf?: Uint8Array
 }
 
 export interface WorldData {
@@ -132,6 +139,12 @@ export interface WorldData {
   obstacles: Obstacle[]
   /** Shipping containers, wherever they lie. */
   containers: Container[]
+  /** Ramps to be driven off, wherever they stand. */
+  ramps: Ramp[]
+  /** Fences on the high ground: see `fences.ts` for what the numbers are. */
+  fences: Float32Array
+  /** How old roads cross water where they do not ford it, and the ruins beside the fords. */
+  spans: Span[]
   /** Rivers and the lakes they end in. */
   water: Water
 }

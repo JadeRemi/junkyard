@@ -9,6 +9,7 @@ import { number, Settings } from './core/settings'
 import { generateInBackground } from './game/generate'
 import { OPTIONS } from './game/options'
 import { Lab, LAB_DEFAULTS, type LabState } from './lab/lab'
+import { Recorder } from './core/recorder'
 import { BootLog } from './ui/bootlog'
 import { breathe, Loading } from './ui/loading'
 import { MapScreen } from './ui/map'
@@ -42,7 +43,15 @@ interface Debug {
   press(code: string): void
   drawn(): { calls: number; triangles: number }
   cliff(): { x: number; y: number; z: number } | null
-  teleport(x: number, z: number, heading: number): void
+  teleport(x: number, z: number, heading: number, lift?: number): void
+  /** Fills the belt. */
+  rearm(): void
+  climbs(): Array<{ x: number; y: number; z: number; minX: number; maxX: number; minZ: number; maxZ: number; low: number; high: number; stations: number }>
+  spans(): Array<{ kind: string; ax: number; ay: number; az: number; bx: number; by: number; bz: number; level: number }>
+  fences(): { sections: number; down: number; first: { x: number; y: number; z: number; heading: number } | null }
+  ramps(): Array<{ id: number; kind: string; x: number; y: number; z: number; heading: number; length: number; rise: number; role: string }>
+  /** Where one drone of each kind is, by what it is for. */
+  kinds(): Record<string, { x: number; y: number; z: number }>
   /** The middle of the first slip road, and how many there are. */
   ramp(): { x: number; y: number; z: number; ramps: number } | null
   probe(): Record<string, number>
@@ -129,6 +138,8 @@ const panel = document.getElementById('panel') as HTMLElement
 const status = document.getElementById('status') as HTMLElement
 const loading = new Loading(PARAMS.seed)
 const bootlog = new BootLog(PARAMS.bootlog)
+const recorder = new Recorder()
+if (recorder.wreck) Recorder.show('The visit before this one ended without closing — frozen, crashed or killed. This is what it wrote as it went:', recorder.wreck)
 loading.onStage = (stage) => bootlog.note(stage)
 const problems = new Problems(document.body)
 problems.watch()
@@ -147,6 +158,9 @@ async function boot(): Promise<void> {
   const card = (adapter as { info?: { vendor?: string; architecture?: string; device?: string; description?: string } } | null)?.info
   bootlog.fact('graphics', adapter ? `WebGPU · ${[card?.vendor, card?.architecture, card?.device, card?.description].filter(Boolean).join(' · ') || 'card not named'}` : 'WebGL (no WebGPU adapter)')
   bootlog.fact('quality', asked)
+  recorder.fact('graphics', adapter ? `WebGPU ${[card?.vendor, card?.architecture, card?.description].filter(Boolean).join(' ')}` : 'WebGL')
+  recorder.fact('seed', PARAMS.seed)
+  recorder.fact('browser', navigator.userAgent)
   const lab = await Lab.create(canvas, world, async (stage, share) => {
     loading.set(stage, 0.12 + share * 0.68)
     await breathe()
@@ -253,10 +267,23 @@ async function boot(): Promise<void> {
     if (refused) return refused
     travelling = true
     fadeName.textContent = mapScreen.travel.find((p) => p.id === id)?.label ?? ''
-    fadeNote.textContent = 'Travelling'
+    fadeNote.textContent = 'Leaving'
     fade.classList.add('on')
+    const done = (): void => {
+      fade.classList.remove('on')
+      travelling = false
+    }
     window.setTimeout(() => {
-      const why = lab.travelTo(id)
+      // Whatever goes wrong on the way, the dark screen is taken away again: it must never be what is left on the screen.
+      let why: string | null
+      try {
+        why = lab.travelTo(id)
+      } catch (error) {
+        recorder.note(`travel failed: ${error instanceof Error ? error.message : String(error)}`)
+        problems.report(`travel failed — ${error instanceof Error ? error.message : String(error)}`)
+        done()
+        return
+      }
       if (why) readout.say(why)
       else {
         // Straight to the road from the map, wherever the map was opened from.
@@ -267,20 +294,35 @@ async function boot(): Promise<void> {
         canvas.focus()
       }
       const began = performance.now()
-      fadeNote.textContent = 'Making the place ready — ground, rock, city'
+      const frameAtStart = lab.frame
       const lift = (): void => {
-        if (!why && !lab.settled && performance.now() - began < 3500) {
+        const waited = performance.now() - began
+        const coming = lab.arriving
+        // What it is waiting for, in words and numbers, so a long wait can be seen to be getting somewhere.
+        const parts = [coming.rock > 0 ? `rock: ${coming.rock} piece${coming.rock === 1 ? '' : 's'} to come` : 'rock in place', coming.city > 0 ? 'city being built' : '']
+        fadeNote.textContent = lab.frame === frameAtStart && waited > 1500 ? `The picture has not moved for ${(waited / 1000).toFixed(0)} s — still trying` : `Making the place ready — ${parts.filter(Boolean).join(', ')} · ${(waited / 1000).toFixed(1)} s`
+        if (!why && !lab.settled && waited < 6000) {
           window.setTimeout(lift, 120)
           return
         }
-        fade.classList.remove('on')
-        travelling = false
+        if (waited >= 6000) recorder.note(`travel shown before the place was ready: ${JSON.stringify(coming)}`)
+        done()
       }
+      fadeNote.textContent = 'Moving the car'
       window.setTimeout(lift, 350)
     }, 340)
     return null
   }
   mapScreen.onTravel = travel
+  mapScreen.hostile = lab.ambushes
+  lab.onBeams = (mode) => {
+    options.set('headlamps', mode)
+    readout.say(mode === 'far' ? 'Headlamps: far' : mode === 'dim' ? 'Headlamps: dim' : 'Headlamps: normal')
+  }
+  // What was chosen at the wheel is kept with everything chosen in the menu, and is there again on the next visit.
+  lab.onView = (view) => options.set('view', view)
+  lab.beamMode = options.values.headlamps
+  lab.look(options.values.view)
   const purse = `junkyard.wallet.${world.seed}`
   try {
     lab.wallet.restore(JSON.parse(store?.getItem(purse) ?? 'null'))
@@ -408,13 +450,30 @@ async function boot(): Promise<void> {
   }
   // A lost graphics device cannot be got back; say so and offer the only way on.
   const notice = new Notice(document.body)
+  lab.onPhase = (name) => recorder.phase(name)
+  lab.onFault = (error, fatal) => {
+    const text = error instanceof Error ? `${error.message} — ${(error.stack ?? '').split('\n').slice(1, 4).join(' | ')}` : String(error)
+    recorder.note(`frame threw: ${text}`)
+    problems.report(`a frame failed — ${text}`)
+    if (fatal) notice.show('The game has stopped: frame after frame failed. What went wrong is written on the screen and kept for the next visit. Options, keys and finds are kept.', 'Load again', () => location.reload())
+  }
+  let sinceBeat = 0
   lab.onDeviceLost = (message) => {
+    recorder.note(`graphics device lost: ${message}`)
     problems.report(`graphics device lost — ${message}`)
     notice.show('The graphics device was lost — the browser or the system took it away. The game cannot draw until the page is loaded again. Options, keys and finds are kept.', 'Load again', () => location.reload())
   }
   // A gamepad works the screens too: Start pauses, B backs out, the d-pad and A do the rest.
   const pad = new PadNav({ start: () => lab.onPress('Escape'), back: () => lab.onPress('Escape') })
   lab.onFrame = (dt) => {
+    sinceBeat += dt
+    if (sinceBeat >= 1) {
+      sinceBeat = 0
+      const load = lab.load
+      const fire = lab.burning
+      const pose = lab.carPose()
+      recorder.beat({ frame: lab.frame, fps: Math.round(load.fps), 'frame ms': Math.round(load.busyMs), 'physics ms': Math.round(load.physicsMs * 10) / 10, 'update ms': Math.round(load.updateMs * 10) / 10, 'draw ms': Math.round(load.drawMs * 10) / 10, at: `${pose.x.toFixed(0)}, ${(-pose.z).toFixed(0)}`, 'km/h': Math.round(lab.telemetry.speed * 3.6), ...lab.fighting, 'fire parcels': fire.parcels, fires: fire.fires, blasts: fire.shocks, memory: Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1e6) })
+    }
     pad.update(dt, notice.open ? null : mapScreen.open ? mapScreen.element : menu.open ? menu.element : title.open ? title.element : null)
     minimap.visible = playing && lab.onRoad && !menu.open && !mapScreen.open
     targets.update(playing && !menu.open && !mapScreen.open ? lab.combat(window.innerWidth, window.innerHeight) : [], lab.hitAgo, lab.hitKilled)
@@ -480,7 +539,23 @@ async function boot(): Promise<void> {
       return best
     },
     drawn: () => lab.drawn,
-    teleport: (x, z, heading) => lab.teleport(x, z, heading),
+    teleport: (x, z, heading, lift) => lab.teleport(x, z, heading, lift),
+    ramps: () => world.ramps,
+    rearm: () => lab.rearm(),
+    fences: () => lab.fences,
+    spans: () => world.spans,
+    climbs: () =>
+      world.tracks
+        .filter((t) => t.shelf)
+        .map((t) => {
+          const on = Array.from(t.shelf!, (v, i) => (v ? i : -1)).filter((i) => i >= 0)
+          const mid = on[Math.floor(on.length / 2)]
+          const xs = on.map((i) => t.x[i])
+          const zs = on.map((i) => t.z[i])
+          const ys = on.map((i) => t.y[i])
+          return { x: t.x[mid], y: t.y[mid], z: t.z[mid], minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs), low: Math.min(...ys), high: Math.max(...ys), stations: on.length }
+        }),
+    kinds: () => lab.kinds,
     cliff: () => {
       // The rock face nearest the middle of the map, and the ground height there.
       const t = world.terrain

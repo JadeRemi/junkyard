@@ -19,6 +19,8 @@ export const PARAMS = {
   fresh: query.has('fresh'),
   /** Show what loading did, this visit and the last, to be copied out. */
   bootlog: query.has('bootlog'),
+  /** Only the drones that fly alone: no swarms, no armed kinds, no guards. For automated runs that need the sky to behave the same each time. */
+  calm: query.has('calm'),
   /** Stop the loop after this many frames; 0 runs until the page closes. */
   quitAfter: number('quit', 0),
 }

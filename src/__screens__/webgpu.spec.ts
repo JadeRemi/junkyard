@@ -58,6 +58,7 @@ interface Debug {
   showcase(hex: number, on: boolean): void
   soundOn(): boolean
   gun(): { rounds: number; heat: number; hot: boolean; locked: boolean; raised: boolean }
+  rearm(): void
   postAs(temporal: boolean, reflections: boolean): void
   jet(on: boolean): void
   upright(): number
@@ -148,7 +149,7 @@ async function shot(name: string, frames = 6, clip?: { x: number; y: number; wid
 
 it('runs on WebGPU and shows sharp, lit surfaces', async () => {
   const address = server.resolvedUrls?.local[0]
-  await page.goto(`${address}?fresh`)
+  await page.goto(`${address}?fresh&calm`)
   await page.waitForFunction(() => window.__junkyard !== undefined || document.querySelector('#status.error') !== null)
   expect(await page.evaluate(() => document.querySelector('#status.error')?.textContent ?? '')).toBe('')
   const backend = await page.evaluate(() => window.__junkyard!.backend())
@@ -206,7 +207,7 @@ it('runs on WebGPU and shows sharp, lit surfaces', async () => {
   await page.waitForFunction(() => window.__junkyard!.soundOn(), undefined, { timeout: 20_000 })
   await page.getByRole('button', { name: 'Sound: on' }).waitFor({ timeout: 20_000 })
   // Every sound is there to be heard: made by the game where there is no recording, none silent.
-  await expect.poll(() => page.evaluate(() => document.querySelector('.menu-sound-note')?.textContent ?? ''), { timeout: 20_000 }).toMatch(/^0 recordings, 6\d sounds made by the game itself$/)
+  await expect.poll(() => page.evaluate(() => document.querySelector('.menu-sound-note')?.textContent ?? ''), { timeout: 20_000 }).toMatch(/^0 recordings, [67]\d sounds made by the game itself$/)
   await page.getByRole('button', { name: 'Sound: on' }).click()
   await page.waitForFunction(() => !window.__junkyard!.soundOn(), undefined, { timeout: 10_000 })
   await page.getByRole('button', { name: 'Resume' }).click()
@@ -757,8 +758,9 @@ it('runs on WebGPU and shows sharp, lit surfaces', async () => {
   await page.keyboard.press('KeyT')
   await page.waitForFunction(() => window.__junkyard!.gun().raised, undefined, { timeout: 8000 })
   await page.waitForTimeout(1200)
+  // The belt is filled first: what was fired earlier, at the picture and at whatever came for the car, is not what is being tried here.
+  await page.evaluate(() => window.__junkyard!.rearm())
   const loaded = await page.evaluate(() => window.__junkyard!.gun())
-  // Some were fired earlier, for the picture of the gun firing.
   expect(loaded.rounds).toBeGreaterThan(200)
   await page.evaluate(() => window.__junkyard!.fire(true))
   await page.waitForFunction(() => window.__junkyard!.gun().hot, undefined, { timeout: 15_000 })
@@ -879,6 +881,8 @@ it('runs on WebGPU and shows sharp, lit surfaces', async () => {
   expect(await page.evaluate(() => document.querySelector('.salvage-note')?.textContent ?? '')).toMatch(/Wreck stripped/)
 
   // The drone that was finished went up, and its wreck burns where it fell.
+  // (It may still be on its way down: what was stripped above can have been an earlier wreck, now that more of them come for the car.)
+  await page.waitForFunction(() => window.__junkyard!.burning().fires > 0, undefined, { timeout: 25_000 })
   const alight = await page.evaluate(() => window.__junkyard!.burning())
   expect(alight.parcels).toBeGreaterThan(5)
   expect(alight.fires).toBeGreaterThan(0)

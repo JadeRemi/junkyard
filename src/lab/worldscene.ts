@@ -6,12 +6,16 @@ import { mossy, roadMaterial, surfaceDetail, surfaceMaterial } from '../render/m
 import { BoxSoup, joinArrays, type MeshArrays } from '../world/build/boxes'
 import { MODULE, SKINS } from '../world/build/building'
 import { backBuilding, cityInSteps, LOT } from '../world/build/city'
+import { buildRamps } from '../world/build/ramp'
+import { buildSpans } from '../world/build/span'
+import type { Ramp } from '../world/gen/ramps'
 import { buildGround, buildLane, buildRoad, openingsFor, type LaneJoin } from '../world/build/road'
 import { buildSites, PROP_SKINS } from '../world/build/sites'
 import { buildWater } from '../world/build/water'
 import { waterMaterial } from '../render/water'
 import { containerMaterial } from '../render/materials/container'
 import { Containers } from './containers'
+import { Fences } from './fences'
 import { clearGrid, strewer } from '../world/gen/scatter'
 import type { WorldData } from '../world/gen/types'
 import { cragSource } from '../world/volume/crag'
@@ -63,6 +67,10 @@ export interface WorldScene {
   green: { buildings: number[]; leaves: number }
   /** The shipping containers: drawn round the eye, the loose ones given bodies near the car. */
   containers: Containers
+  /** The fences of the high ground: drawn, and brought down by a car. */
+  fences: Fences
+  /** Every ramp with the one sheet its tyres run on. */
+  ramps: Array<{ ramp: Ramp; collider: RAPIER.Collider }>
   /** Pieces of water drawn. */
   waters: number
 }
@@ -271,7 +279,7 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
   // hollows and at its foot, and carries the dust of the ground on whatever of it faces the sky.
   const rock = cragSource(world.seed, world.terrain)
   const scatter = new Scatter(
-    strewer(world.seed, world.terrain, clearGrid(world), rock),
+    strewer(world.seed, world.terrain, clearGrid(world), rock, clearGrid({ ...world, terrain: undefined })),
     surfaceMaterial(materials.set('rock'), {
       porosity: 0.6,
       depth: 0.05,
@@ -623,9 +631,25 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     for (const skin of PROP_SKINS) if (!chunk.parts[skin].empty) add(chunk.parts[skin].arrays(), props.get(skin)!, false, true)
   }
   sites.chunks.length = 0
+  // Old roads over water: bridges, causeways, and the ruins beside the fords.
+  const crossings = buildSpans(world)
+  for (const chunk of crossings.chunks) {
+    for (const skin of PROP_SKINS) if (!chunk.parts[skin].empty) add(chunk.parts[skin].arrays(), props.get(skin)!, false, true)
+  }
+  for (const surface of crossings.surfaces) mesh(surface.positions, surface.indices)
+  for (const s of crossings.solids) box({ x: s.x, y: s.y, z: s.z, hx: s.sx / 2, hy: s.sy / 2, hz: s.sz / 2, yaw: s.yaw })
+  // Ramps: what is drawn of each, the one smooth sheet its tyres run on, and what under it stops a car.
+  const ramps = buildRamps(world)
+  for (const chunk of ramps.chunks) {
+    for (const skin of PROP_SKINS) if (!chunk.parts[skin].empty) add(chunk.parts[skin].arrays(), props.get(skin)!, false, true)
+  }
+  const rampSheets = ramps.surfaces.map((surface, k) => ({ ramp: world.ramps[k], collider: mesh(surface.positions, surface.indices) }))
+  for (const s of ramps.solids) box({ x: s.x, y: s.y, z: s.z, hx: s.sx / 2, hy: s.sy / 2, hz: s.sz / 2, yaw: s.yaw })
   await progress('Wastes', 0.9)
   for (const s of sites.solids) box({ x: s.x, y: s.y, z: s.z, hx: s.sx / 2, hy: s.sy / 2, hz: s.sz / 2, yaw: s.yaw })
-  const loose = new LooseProps(group, physics, rapier, [...sites.loose, ...city.loose], materials)
+  const loose = new LooseProps(group, physics, rapier, [...sites.loose, ...city.loose, ...ramps.loose], materials)
+  const fences = new Fences(world.fences, props.get('sheet')!)
+  group.add(fences.group)
   const containers = new Containers(world.containers, containerMaterial(), physics, rapier, box)
   group.add(containers.group)
   await progress('Wastes', 1)
@@ -668,6 +692,8 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     green: { buildings: city.green, leaves },
     waters: waters.length,
     containers,
+    fences,
+    ramps: rampSheets,
     probe: () => {
       // Destroys the level's collision a group at a time and times the physics after each: finds what a step is spent on.
       const time = (): number => {

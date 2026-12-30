@@ -1,6 +1,8 @@
 import type RAPIER from '@dimforge/rapier3d-compat'
 import { BufferAttribute, BufferGeometry, Group, Mesh, type Material, type Vector3 } from 'three/webgpu'
 import type { CragReply, CragRequest } from '../workers/crag.worker'
+import { groundAt } from '../world/gen/scatter'
+import { sampleGrid } from '../world/gen/terrain'
 import type { Terrain } from '../world/gen/types'
 import { CRAG, type CragSource } from '../world/volume/crag'
 
@@ -40,7 +42,17 @@ export class Crags {
   readonly group = new Group()
   private readonly worker: Worker | null
   private readonly pieces = new Map<string, Piece>()
-  private readonly asked = new Set<string>()
+  /** What has been asked of the worker and not yet come back, and when it was asked. */
+  private readonly asked = new Map<string, number>()
+  /**
+   * Stand-ins: where the ground was lowered for rock that is not solid yet — not arrived, or only in its coarse
+   * make — the land as it was before the lowering, as a sheet to drive on. Without it the lowered ground is an open
+   * trench along the rim of every tableland until the rock comes, and for good if a piece never does.
+   */
+  private readonly caps = new Map<string, RAPIER.Collider>()
+  /** Squares found to need none: nowhere in them was the ground lowered by enough to matter. */
+  private readonly flat = new Set<string>()
+  private readonly terrain: Terrain | null
   private solidOn = false
   private share = 1
   private square = ''
@@ -54,6 +66,7 @@ export class Crags {
     private readonly physics: RAPIER.World,
     private readonly rapier: typeof RAPIER,
   ) {
+    this.terrain = terrain.crag ? terrain : null
     if (!terrain.gate || !terrain.crag || typeof Worker === 'undefined') {
       this.worker = null
       return
@@ -74,6 +87,8 @@ export class Crags {
   enable(on: boolean): void {
     this.solidOn = on
     if (on) return
+    for (const cap of this.caps.values()) this.physics.removeCollider(cap, false)
+    this.caps.clear()
     for (const piece of this.pieces.values()) {
       if (piece.collider) this.physics.removeCollider(piece.collider, false)
       piece.collider = null
@@ -96,7 +111,88 @@ export class Crags {
     return { drawn, solid, waiting: this.asked.size + (this.owing ? 1 : 0), triangles }
   }
 
+  /** The land of one square as it stood before it was lowered, wherever it was lowered by more than a step; null if nowhere. */
+  private cap(cx: number, cz: number): RAPIER.Collider | null {
+    const t = this.terrain
+    if (!t?.crag) return null
+    const span = CRAG.cells * CRAG.cell
+    const side = 12
+    const step = span / side
+    const positions = new Float32Array((side + 1) * (side + 1) * 3)
+    const drop = new Float32Array((side + 1) * (side + 1))
+    for (let j = 0; j <= side; j++) {
+      for (let i = 0; i <= side; i++) {
+        const x = cx * span + i * step
+        const z = cz * span + j * step
+        const k = j * (side + 1) + i
+        drop[k] = sampleGrid(t, t.crag, x, z)
+        positions[k * 3] = x
+        positions[k * 3 + 1] = groundAt(t, x, z) + drop[k]
+        positions[k * 3 + 2] = z
+      }
+    }
+    const indices: number[] = []
+    for (let j = 0; j < side; j++) {
+      for (let i = 0; i < side; i++) {
+        const a = j * (side + 1) + i
+        const b = a + 1
+        const c = a + side + 1
+        const d = c + 1
+        if (Math.max(drop[a], drop[b], drop[c], drop[d]) < 0.6) continue
+        indices.push(a, c, b, b, c, d)
+      }
+    }
+    if (indices.length === 0) return null
+    return this.physics.createCollider(this.rapier.ColliderDesc.trimesh(positions, new Uint32Array(indices), this.rapier.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7))
+  }
+
+  /** Keeps a stand-in under the car wherever the rock near it is not solid, and takes each away when its rock is. */
+  private standIn(car: { x: number; z: number }): void {
+    const span = CRAG.cells * CRAG.cell
+    const wanted = new Set<string>()
+    if (this.solidOn && this.terrain) {
+      const reach = Math.ceil(SOLID[0] / span)
+      const ex = Math.floor(car.x / span)
+      const ez = Math.floor(car.z / span)
+      for (let dz = -reach; dz <= reach; dz++) {
+        for (let dx = -reach; dx <= reach; dx++) {
+          const cx = ex + dx
+          const cz = ez + dz
+          if (Math.hypot((cx + 0.5) * span - car.x, (cz + 0.5) * span - car.z) > SOLID[0]) continue
+          const key = `${cx},${cz}`
+          const piece = this.pieces.get(key)
+          // Solid already; or arrived in full and found to hold no rock, when the ground is all there is.
+          if (piece?.collider || (piece && !piece.mesh && !this.asked.has(key))) continue
+          if (!this.source.has(cx, cz)) continue
+          wanted.add(key)
+          if (this.caps.has(key)) continue
+          if (this.flat.has(key)) continue
+          const cap = this.cap(cx, cz)
+          if (cap) this.caps.set(key, cap)
+          else this.flat.add(key)
+        }
+      }
+    }
+    for (const [key, cap] of this.caps) {
+      if (wanted.has(key)) continue
+      this.physics.removeCollider(cap, false)
+      this.caps.delete(key)
+    }
+  }
+
+  /** How many squares are standing in for rock that is not solid yet. */
+  get standing(): number {
+    return this.caps.size
+  }
+
   update(eye: Vector3, car: { x: number; z: number }): void {
+    // A piece asked for long ago and never heard of again is asked for anew: one lost answer must not stop all the rest.
+    const now = performance.now()
+    for (const [key, when] of this.asked) {
+      if (now - when < 12_000) continue
+      this.asked.delete(key)
+      this.owing = true
+    }
     if (!this.worker) return
     const span = CRAG.cells * CRAG.cell
     const ex = Math.floor(eye.x / span)
@@ -134,7 +230,7 @@ export class Crags {
               this.pieces.set(key, { cx, cz, mesh: null, collider: null, coarse })
               continue
             }
-            this.asked.add(key)
+            this.asked.set(key, performance.now())
             const ask: CragRequest = { kind: 'piece', cx, cz, coarse }
             this.worker.postMessage(ask)
           }
@@ -154,6 +250,7 @@ export class Crags {
         piece.collider = null
       }
     }
+    this.standIn(car)
   }
 
   private arrived(reply: CragReply): void {
@@ -186,6 +283,8 @@ export class Crags {
   }
 
   dispose(): void {
+    for (const cap of this.caps.values()) this.physics.removeCollider(cap, false)
+    this.caps.clear()
     for (const piece of this.pieces.values()) this.drop(piece)
     this.pieces.clear()
     this.worker?.terminate()

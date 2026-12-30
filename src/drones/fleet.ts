@@ -3,6 +3,7 @@ import type { WorldData } from '../world/gen/types'
 import { burn, COMBAT, condition, damage, hullFor, lift, type Hull } from './combat'
 import { droneAt, fly, HAULER, SCOUT, type DroneSpec, type DroneState } from './flight'
 import { CLEARANCE, NavGraph, type Vec3 } from './nav'
+import { slingAt, swing, type Sling } from './sling'
 
 /** Anything a weapon could one day be pointed at. Drones are all `neutral` for now. */
 export interface Targetable {
@@ -14,6 +15,33 @@ export interface Targetable {
 }
 
 export type DroneKind = 'scout' | 'hauler'
+/**
+ * What a drone is for, beyond flying about: `carrier` hauls a load on a chain, slowly; `rocket` stands off and
+ * fires rockets that follow the car; `grenade` gets over the car and throws grenades down in bursts; `dodger`
+ * will not stay in the turret's sights.
+ */
+export type Role = 'plain' | 'carrier' | 'rocket' | 'grenade' | 'dodger'
+
+/** Drones that keep to a place — a wreck worth having — and go for whatever comes near it. */
+export const GUARD = {
+  /** Share of the places given that have a guard, and how few and how many drones that is. */
+  share: 0.75,
+  count: [2, 3] as [number, number],
+  /** A car this near the place rouses them, metres; this far from it they give up and go back. */
+  keep: 110,
+  leash: 330,
+  /** With the car further than this from the place they are not moved at all: nobody is there to see. */
+  asleep: 1300,
+}
+
+/** What the armed kinds do differently when they fight: the ring each keeps round the car, and how far above it. */
+export const STANCE: Record<Role, { ring: [number, number]; above: number; sight: number }> = {
+  plain: { ring: COMBAT.standOff, above: 9, sight: COMBAT.sight },
+  carrier: { ring: COMBAT.standOff, above: 9, sight: COMBAT.sight },
+  rocket: { ring: [95, 135], above: 22, sight: 330 },
+  grenade: { ring: [10, 18], above: 17, sight: COMBAT.sight },
+  dodger: { ring: [44, 66], above: 12, sight: COMBAT.sight },
+}
 type Mode = 'patrol' | 'escort' | 'transit' | 'loiter' | 'inspect' | 'attack' | 'flee' | 'yield' | 'landing' | 'landed' | 'takeoff' | 'tumble' | 'down'
 
 /** How high a drone's middle is above the ground when it stands on it, by kind. */
@@ -50,6 +78,19 @@ export interface Drone extends Targetable {
   /** Which swarm it flies in, or −1; and its place in it: to the right of the one that leads, above it, and behind. */
   readonly swarm: number
   readonly slot: Vec3
+  readonly role: Role
+  /** The place it guards, if it guards one. */
+  readonly post: Vec3 | null
+  /** How near its place a car rouses it, and how far from it the car must get before it gives up, metres. */
+  readonly keep: number
+  readonly leash: number
+  /** What a carrier carries, on its chain. */
+  sling: Sling | null
+  /** A dodger: seconds left of the sidestep it is making, and which way. */
+  jink: number
+  jinkSide: number
+  /** Too far from anyone to be worth moving. */
+  asleep: boolean
 }
 
 /** Several drones that go about together, round and round the same few places. */
@@ -86,6 +127,20 @@ export interface Quarry {
   vx: number
   vy: number
   vz: number
+  /** Which way its gun is laid, as a direction of length one; absent when it has none out. */
+  aim?: Vec3
+}
+
+/** What may be asked for besides the drones that fly alone and the swarms. */
+export interface Extras {
+  carriers?: number
+  rockets?: number
+  grenadiers?: number
+  dodgers?: number
+  /** Places to be guarded: the wrecks. */
+  posts?: Vec3[]
+  /** Ground where a pack lies in wait: its middle, how wide it is, and how many wait. */
+  ambushes?: Array<{ x: number; z: number; radius: number; drones: number }>
 }
 
 const INTEREST = 150
@@ -102,6 +157,8 @@ export class Fleet {
   readonly drones: Drone[] = []
   readonly nav: NavGraph
   readonly swarms: Swarm[] = []
+  /** How many times a drone's numbers went bad and it was put right. */
+  mended = 0
   private readonly rng: Random
 
   constructor(
@@ -109,6 +166,7 @@ export class Fleet {
     scouts = 26,
     haulers = 10,
     swarms = 0,
+    extras: Extras = {},
   ) {
     this.nav = new NavGraph(world)
     this.rng = stream(world.seed, 'drones')
@@ -116,6 +174,129 @@ export class Fleet {
     // A stream of their own, so that having swarms or not changes nothing about the drones that fly alone.
     const rng = stream(world.seed, 'swarms')
     for (let k = 0; k < swarms; k++) this.gather(rng, k)
+    const kinds = stream(world.seed, 'drone kinds')
+    for (const [role, count] of [['carrier', extras.carriers ?? 0], ['rocket', extras.rockets ?? 0], ['grenade', extras.grenadiers ?? 0], ['dodger', extras.dodgers ?? 0]] as Array<[Role, number]>) {
+      for (let k = 0; k < count; k++) this.enlist(kinds, role, null)
+    }
+    // Where a pack lies in wait: a handful of scouts of several sizes, one of them a dodger, keeping low about the
+    // middle of the place and doing nothing until a car is well inside it. Then all of them come.
+    const packs = stream(world.seed, 'ambushers')
+    for (const zone of extras.ambushes ?? []) {
+      const post = { x: zone.x, y: this.nav.ground(zone.x, zone.z) - 4, z: zone.z }
+      for (let k = 0; k < zone.drones; k++) this.enlist(packs, k === 1 ? 'dodger' : 'plain', post, { keep: zone.radius * 0.7, leash: zone.radius + 420, scale: 0.6 + packs() * 0.9 })
+    }
+    // Most of the wrecks have drones about them: mostly plain scouts, with now and then one of the armed kinds.
+    const guards = stream(world.seed, 'guards')
+    for (const post of extras.posts ?? []) {
+      if (guards() > GUARD.share) continue
+      const count = GUARD.count[0] + Math.floor(guards() * (GUARD.count[1] - GUARD.count[0] + 1))
+      for (let k = 0; k < count; k++) {
+        const draw = guards()
+        this.enlist(guards, k === 0 || draw < 0.45 ? 'plain' : draw < 0.65 ? 'dodger' : draw < 0.83 ? 'grenade' : 'rocket', post)
+      }
+    }
+  }
+
+  /**
+   * A carrier's load: the chain follows the craft, and pulls it. Once the craft is finished the chain is let go
+   * and load and chain come down by themselves.
+   */
+  private haul(d: Drone, dt: number): void {
+    const sling = d.sling!
+    if (!d.alive) sling.cut = true
+    const pull = swing(sling, { x: d.state.x, y: d.state.y - d.spec.size * 0.25, z: d.state.z }, dt, (x, z) => this.nav.ground(x, z))
+    if (sling.cut || d.mode === 'tumble' || d.mode === 'landed') return
+    d.state.vx += pull.x * dt
+    d.state.vz += pull.z * dt
+  }
+
+  /**
+   * A dodger with the car's gun laid on it steps out of the way: hard to one side of the line from the gun, and up
+   * or down with it, for half a second or so; then, if the gun has followed, the other way.
+   */
+  private dodge(d: Drone, want: Vec3, car: Quarry | null, dt: number): void {
+    d.jink = Math.max(0, d.jink - dt)
+    if (!car?.aim) return
+    const dx = d.state.x - car.x
+    const dy = d.state.y - car.y
+    const dz = d.state.z - car.z
+    const away = Math.hypot(dx, dy, dz) || 1
+    if (away > 450) return
+    const laid = (dx * car.aim.x + dy * car.aim.y + dz * car.aim.z) / away > Math.cos(0.075)
+    if (laid && d.jink === 0) {
+      d.jink = 0.45 + this.rng() * 0.35
+      d.jinkSide = this.rng() < 0.65 ? -d.jinkSide : d.jinkSide
+    }
+    if (d.jink === 0) return
+    // Across the line from the gun, level.
+    const level = Math.hypot(dx, dz) || 1
+    want.x += (-dz / level) * d.jinkSide * d.spec.maxSpeed * 0.75
+    want.z += (dx / level) * d.jinkSide * d.spec.maxSpeed * 0.75
+    want.y += d.jinkSide * (d.id % 2 === 0 ? 1 : -1) * d.spec.maxClimb * 0.7
+  }
+
+  /** One more drone of a kind: flying where it likes, or — given a place — keeping to it. `watch` is how wide a place it keeps, when that is not a guard's. */
+  private enlist(rng: Random, role: Role, post: Vec3 | null, watch: { keep: number; leash: number; scale?: number } = GUARD): void {
+    const kind: DroneKind = role === 'carrier' || role === 'rocket' ? 'hauler' : 'scout'
+    const scale = watch.scale ?? (role === 'carrier' ? 1.15 : role === 'rocket' ? 0.72 : role === 'grenade' ? 1.4 : role === 'dodger' ? 0.8 : 1)
+    const base = kind === 'scout' ? SCOUT : HAULER
+    const spec: DroneSpec =
+      role === 'carrier'
+        ? { size: base.size * scale, maxSpeed: 10, maxAccel: 2.6, maxClimb: 3, response: 0.8, yawRate: 40 }
+        : role === 'dodger'
+          ? { size: base.size * scale, maxSpeed: base.maxSpeed, maxAccel: base.maxAccel * 1.7, maxClimb: base.maxClimb * 1.3, response: base.response * 0.6, yawRate: base.yawRate }
+          : { size: base.size * scale, maxSpeed: base.maxSpeed / Math.sqrt(scale), maxAccel: base.maxAccel / scale, maxClimb: base.maxClimb / Math.sqrt(scale), response: base.response * scale, yawRate: base.yawRate / scale }
+    const id = this.drones.length
+    let start: number
+    let state: DroneState
+    if (post) {
+      const a = rng() * Math.PI * 2
+      state = droneAt(post.x + Math.cos(a) * 18, post.y + 11 + rng() * 6, post.z + Math.sin(a) * 18, rng() * Math.PI * 2)
+      start = 0
+    } else {
+      start = this.pickNode(role === 'carrier' ? 'hauler' : 'scout', rng)
+      const n = this.nav.nodes[start]
+      state = droneAt(n.x + (rng() - 0.5) * 20, n.y + rng() * 6, n.z + (rng() - 0.5) * 20, rng() * Math.PI * 2)
+    }
+    const full = COMBAT.hull[kind] * scale * scale
+    // The armed kinds that fly free are raiders. A guard is not: it fights for its place, and only there.
+    const raider = !post && role !== 'carrier' && role !== 'plain'
+    const drone: Drone = {
+      id,
+      kind,
+      spec,
+      state,
+      position: { x: state.x, y: state.y, z: state.z },
+      velocity: { x: 0, y: 0, z: 0 },
+      radius: spec.size / 2,
+      faction: raider ? 'enemy' : 'neutral',
+      alive: true,
+      hull: { ...hullFor(kind), points: full, full },
+      raider,
+      scale,
+      swarm: -1,
+      slot: { x: 0, y: 0, z: 0 },
+      role,
+      post,
+      keep: watch.keep,
+      leash: watch.leash,
+      sling: role === 'carrier' ? slingAt({ x: state.x, y: state.y - spec.size * 0.25, z: state.z }) : null,
+      jink: 0,
+      jinkSide: 1,
+      asleep: false,
+      mode: post ? 'loiter' : 'transit',
+      path: [],
+      goal: start,
+      timer: post ? 1e9 : 0,
+      bored: 0,
+      side: rng() < 0.5 ? -1 : 1,
+      phase: rng() * Math.PI * 2,
+      power: 1,
+      tumble: 0,
+      spin: { x: 0, y: 0, z: 0 },
+    }
+    this.drones.push(drone)
+    if (!post) this.travel(drone)
   }
 
   /**
@@ -167,6 +348,14 @@ export class Fleet {
         scale,
         swarm: this.swarms.length,
         slot,
+        role: 'plain',
+        post: null,
+        keep: GUARD.keep,
+        leash: GUARD.leash,
+        sling: null,
+        jink: 0,
+        jinkSide: 1,
+        asleep: false,
         mode: lead ? 'patrol' : 'escort',
         path: [],
         goal: round[0],
@@ -234,7 +423,13 @@ export class Fleet {
   update(dt: number, car: Quarry | null): void {
     for (const d of this.drones) {
       d.bored = Math.max(0, d.bored - dt)
-      if (d.mode === 'down') continue
+      if (d.mode === 'down') {
+        if (d.sling) this.haul(d, dt)
+        continue
+      }
+      // A guard with nobody within a mile of its place is left exactly where it is.
+      d.asleep = d.post !== null && car !== null && d.mode === 'loiter' && Math.hypot(car.x - d.post.x, car.z - d.post.z) > GUARD.asleep
+      if (d.asleep) continue
       // On fire, it goes on burning whatever else it does, and that alone can finish it.
       if (burn(d.kind, d.hull, dt)) this.finish(d, { x: 0, y: 0, z: 0 })
       // Run into by the car: thrown the way the car was going, and up, and it loses itself for a moment.
@@ -256,6 +451,7 @@ export class Fleet {
           d.state.roll *= 1 - Math.min(1, dt * 4)
         } else {
           const want = this.steer(d, car)
+          if (d.role === 'dodger') this.dodge(d, want, car, dt)
           this.keepApart(d, want)
           if (d.mode !== 'landing') this.keepUp(d, want)
           // Rotors still coming up to speed lift less.
@@ -264,6 +460,14 @@ export class Fleet {
           fly(d.state, d.spec, want.x * d.power * left, (d.mode === 'takeoff' ? want.y * d.power : want.y) * left - (1 - left) * 2.5, want.z * d.power * left, dt)
         }
       }
+      // A number gone bad in one drone must not get into everything that looks at it: it is put back over where it
+      // was going, still, and carries on from there.
+      if (!Number.isFinite(d.state.x + d.state.y + d.state.z + d.state.vx + d.state.vy + d.state.vz + d.state.yaw + d.state.pitch + d.state.roll)) {
+        const home = d.post ?? this.nav.nodes[Math.max(0, Math.min(this.nav.nodes.length - 1, d.goal))]
+        Object.assign(d.state, droneAt(home.x, home.y + (d.post ? 12 : 0), home.z, 0))
+        this.mended++
+      }
+      if (d.sling) this.haul(d, dt)
       d.position.x = d.state.x
       d.position.y = d.state.y
       d.position.z = d.state.z
@@ -296,6 +500,14 @@ export class Fleet {
       scale: 1,
       swarm: -1,
       slot: { x: 0, y: 0, z: 0 },
+      role: 'plain',
+      post: null,
+      keep: GUARD.keep,
+      leash: GUARD.leash,
+      sling: null,
+      jink: 0,
+      jinkSide: 1,
+      asleep: false,
       mode: 'transit',
       path: [],
       goal: start,
@@ -312,10 +524,10 @@ export class Fleet {
   }
 
   /** Haulers keep to the lanes and the sites; scouts go anywhere. */
-  private pickNode(kind: DroneKind): number {
+  private pickNode(kind: DroneKind, rng: Random = this.rng): number {
     const nodes = this.nav.nodes
     for (let tries = 0; tries < 40; tries++) {
-      const i = Math.floor(this.rng() * nodes.length)
+      const i = Math.floor(rng() * nodes.length)
       const k = nodes[i].kind
       if (nodes[i].links.length === 0) continue
       if (kind === 'hauler' ? k !== 'open' : true) return i
@@ -346,9 +558,15 @@ export class Fleet {
     const s = d.state
     const toCar = car ? Math.hypot(car.x - s.x, car.y - s.y, car.z - s.z) : Infinity
 
-    if ((d.faction === 'enemy' || d.raider) && this.fight(d, dt, car, toCar)) return
+    if ((d.faction === 'enemy' || d.raider || d.post) && this.fight(d, dt, car, toCar)) return
     if (d.swarm >= 0) {
       this.flock(d)
+      return
+    }
+    // A guard with nothing to fight goes round its place.
+    if (d.post) {
+      d.mode = 'loiter'
+      d.phase += dt * 0.3
       return
     }
 
@@ -422,7 +640,7 @@ export class Fleet {
           // Arrived somewhere worth stopping at: circle it for a while, or come down and sit.
           // Only where there is room: nothing else on the ground, or on its way down, within a dozen metres.
           const room = !this.drones.some((o) => o !== d && (o.mode === 'landing' || o.mode === 'landed' || o.mode === 'takeoff' || o.mode === 'down') && Math.hypot(o.state.x - s.x, o.state.z - s.z) < 12)
-          if (room && this.rng() < 0.4) d.mode = 'landing'
+          if (room && d.role !== 'carrier' && this.rng() < 0.4) d.mode = 'landing'
           else {
             d.mode = 'loiter'
             d.timer = 14 + this.rng() * 30
@@ -460,14 +678,20 @@ export class Fleet {
       if (share < COMBAT.breaks) {
         d.mode = 'flee'
         d.timer = 30
-      } else if (!car || toCar > 340 || (!d.raider && d.timer <= 0)) {
+      } else if (!car || toCar > Math.max(340, STANCE[d.role].sight + 60) || (!d.raider && d.timer <= 0) || (d.post && Math.hypot(car.x - d.post.x, car.z - d.post.z) > d.leash)) {
         if (!d.raider) d.faction = 'neutral'
         d.bored = 30 + this.rng() * 30
         this.travel(d)
       }
       return true
     }
-    if (d.raider && car && d.bored === 0 && share >= COMBAT.breaks && toCar < COMBAT.sight && (d.mode === 'transit' || d.mode === 'loiter' || d.mode === 'patrol' || d.mode === 'escort')) {
+    if (d.post && car && share >= COMBAT.breaks && (d.mode === 'loiter' || d.mode === 'transit') && Math.hypot(car.x - d.post.x, car.z - d.post.z) < d.keep) {
+      d.faction = 'enemy'
+      d.mode = 'attack'
+      d.timer = 1e9
+      return true
+    }
+    if (d.raider && car && d.bored === 0 && share >= COMBAT.breaks && toCar < STANCE[d.role].sight && (d.mode === 'transit' || d.mode === 'loiter' || d.mode === 'patrol' || d.mode === 'escort')) {
       d.mode = 'attack'
       d.timer = 60
       return true
@@ -484,10 +708,11 @@ export class Fleet {
     }
     if (d.mode === 'attack' && car) {
       // Its own place on a ring round the car, a little ahead of where the car is, above it; and round the ring it goes.
-      const ring = COMBAT.standOff[0] + ((d.id * 7) % 10) / 10 * (COMBAT.standOff[1] - COMBAT.standOff[0])
+      const stance = STANCE[d.role]
+      const ring = stance.ring[0] + ((d.id * 7) % 10) / 10 * (stance.ring[1] - stance.ring[0])
       const tx = car.x + car.vx * 0.8 + Math.cos(d.phase) * ring
       const tz = car.z + car.vz * 0.8 + Math.sin(d.phase) * ring
-      const ty = Math.max(car.y + 9 + (d.id % 5) * 2, this.nav.ground(tx, tz) + CLEARANCE)
+      const ty = Math.max(car.y + stance.above + (d.id % 5) * 2, this.nav.ground(tx, tz) + CLEARANCE)
       return { x: (tx - s.x) * 0.9 + car.vx, y: (ty - s.y) * 1.2 + car.vy, z: (tz - s.z) * 0.9 + car.vz }
     }
     if (d.mode === 'yield' && car) {
@@ -543,8 +768,8 @@ export class Fleet {
       return { x: (dx / far) * pace, y: (dy / far) * pace, z: (dz / far) * pace }
     }
     // Loiter: a slow circle round the goal, bobbing a little.
-    const goal = this.nav.nodes[d.goal]
-    const radius = d.kind === 'scout' ? 16 : 9
+    const goal = d.post ? { x: d.post.x, y: Math.max(d.post.y + 10 + (d.id % 3) * 4, this.nav.ground(d.post.x, d.post.z) + CLEARANCE), z: d.post.z } : this.nav.nodes[d.goal]
+    const radius = d.post ? 14 + (d.id % 4) * 5 : d.kind === 'scout' ? 16 : 9
     const tx = goal.x + Math.cos(d.phase) * radius
     const tz = goal.z + Math.sin(d.phase) * radius
     const ty = goal.y + Math.sin(d.phase * 1.7) * 1.2

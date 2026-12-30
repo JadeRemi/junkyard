@@ -2,6 +2,7 @@ import { stream } from '../../core/rng'
 import { fractal, sampleGrid, valueNoise } from './terrain'
 import type { CragSource } from '../volume/crag'
 import type { Terrain, WorldData } from './types'
+import { WATER, waterAt, waterNear } from './water'
 
 export const SCATTER = {
   /** The land is strewn a square at a time, metres a side. */
@@ -25,7 +26,7 @@ export interface Clear {
   taken: Uint8Array
 }
 
-export function clearGrid(world: Pick<WorldData, 'size' | 'roads' | 'tracks' | 'streets' | 'sites'> & { terrain?: Terrain; containers?: WorldData['containers'] }): Clear {
+export function clearGrid(world: Pick<WorldData, 'size' | 'roads' | 'tracks' | 'streets' | 'sites'> & { terrain?: Terrain; containers?: WorldData['containers']; ramps?: WorldData['ramps']; spans?: WorldData['spans'] }): Clear {
   const cells = Math.ceil(world.size / SCATTER.clear)
   const taken = new Uint8Array(cells * cells)
   const disc = (x: number, z: number, radius: number): void => {
@@ -51,6 +52,15 @@ export function clearGrid(world: Pick<WorldData, 'size' | 'roads' | 'tracks' | '
   for (const box of world.containers ?? []) {
     const reach = box.long ? 5 : 2.2
     for (let along = -reach; along <= reach + 0.01; along += reach / (box.long ? 2 : 1)) disc(box.x + Math.cos(box.yaw) * along, box.z - Math.sin(box.yaw) * along, 2.3)
+  }
+  // Nor where a bridge comes ashore.
+  for (const span of world.spans ?? []) {
+    disc(span.ax, span.az, 9)
+    disc(span.bx, span.bz, 9)
+  }
+  // Nor on a ramp, nor on the last of the way up to it.
+  for (const ramp of world.ramps ?? []) {
+    for (let along = -8; along <= ramp.length + 1; along += 2.5) disc(ramp.x + Math.cos(ramp.heading) * along, ramp.z + Math.sin(ramp.heading) * along, ramp.width / 2 + 1)
   }
   // Nothing is rooted in a bed or lies under water.
   const water = world.terrain?.water
@@ -112,7 +122,7 @@ export interface Strewer {
 }
 
 /** The kinds of plant, as the number kept for each: the first three are the scrub. */
-export const PLANT = { sage: 0, thorn: 1, dead: 2, creosote: 3, juniper: 4, yucca: 5, cactus: 6 }
+export const PLANT = { sage: 0, thorn: 1, dead: 2, creosote: 3, juniper: 4, yucca: 5, cactus: 6, reed: 7 }
 
 const smooth = (a: number, b: number, x: number): number => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
@@ -132,7 +142,7 @@ const smooth = (a: number, b: number, x: number): number => {
  *
  * Nothing stands on a road, an old road, a street or a site, and nothing in the city.
  */
-export function strewer(seed: number, terrain: Terrain, clear: Clear, crags?: Pick<CragSource, 'top'>): Strewer {
+export function strewer(seed: number, terrain: Terrain, clear: Clear, crags?: Pick<CragSource, 'top'>, built?: Clear): Strewer {
   const size = terrain.size
   const fields = valueNoise((seed ^ 0x51f15e) >>> 0)
   const stands = valueNoise((seed ^ 0x2c9277b5) >>> 0)
@@ -307,6 +317,32 @@ export function strewer(seed: number, terrain: Terrain, clear: Clear, crags?: Pi
           const b = crags.top(x, z + 0.9)
           if (a === null || b === null || Math.abs(a - y) > 0.3 || Math.abs(b - y) > 0.3) continue
           out.push(x, y - 0.05, z, 0.8 + sized * 0.8, turn, which < 0.3 ? PLANT.dead : which < 0.55 ? PLANT.thorn : PLANT.sage)
+        }
+      }
+      // By water the land is green: reeds standing at the very edge of it, in the wet; and back from the edge for a
+      // stone's throw, brush thicker and taller than anywhere in the waste, with a tree where one found root. `built`
+      // is what was made by hands — roads, sites — without the water, which the ordinary rule keeps everything out of.
+      if (terrain.water && built) {
+        for (let k = 0; k < 150; k++) {
+          const x = (cx + rng()) * SCATTER.cell
+          const z = (cz + rng()) * SCATTER.cell
+          const chance = rng()
+          const sized = rng()
+          const which = rng()
+          const turn = rng() * Math.PI * 2
+          if (!inside(x, z) || isClear(built, size, x, z)) continue
+          const ground = groundAt(terrain, x, z)
+          const level = waterAt(terrain, x, z)
+          // Standing in more than a hand of water, nothing; in less, or on the bank within a few strides, reeds.
+          if (level > ground + 0.12) continue
+          const edge = waterNear(terrain, x, z, 9)
+          if (edge > WATER.dry && ground < edge + 0.9) {
+            if (chance < 0.8) out.push(x, ground - 0.05, z, 1.2 + sized * 1.3, turn, PLANT.reed)
+            continue
+          }
+          const near = waterNear(terrain, x, z, 34)
+          if (near <= WATER.dry || ground > near + 5 || slopeAt(x, z) > 0.6 || onRock(x, z)) continue
+          if (chance < 0.5) out.push(x, ground - 0.04, z, which < 0.12 ? 2.6 + sized * 2.4 : 1.5 + sized * 1.6, turn, which < 0.12 ? PLANT.juniper : which < 0.7 ? PLANT.sage : PLANT.thorn)
         }
       }
       return new Float32Array(out)

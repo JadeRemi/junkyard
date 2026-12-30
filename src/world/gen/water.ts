@@ -723,7 +723,7 @@ export function carveWater(terrain: Terrain, water: Water): void {
  * Where an old road goes through water it fords it: the bed there is firm and raised until only a
  * hand's depth of water runs over it, the width of the road and a little more. The road is then laid on that bed.
  */
-export function ford(terrain: Terrain, tracks: Track[]): void {
+export function ford(terrain: Terrain, tracks: Track[], dry: Array<{ x: number; z: number }> = []): void {
   if (!terrain.water) return
   const n = terrain.resolution
   const cell = terrain.size / (n - 1)
@@ -744,6 +744,8 @@ export function ford(terrain: Terrain, tracks: Track[]): void {
     for (let p = 0; p < track.count; p++) {
       const surface = waterNear(terrain, track.x[p], track.z[p], 14)
       if (surface <= WATER.dry) continue
+      // Where the road ends at a bridge the bed is left as it is: the bridge stands in it.
+      if (dry.some((end) => Math.hypot(end.x - track.x[p], end.z - track.z[p]) < 46)) continue
       forded = true
       const gx = Math.round((track.x[p] / terrain.size + 0.5) * (n - 1))
       const gz = Math.round((track.z[p] / terrain.size + 0.5) * (n - 1))

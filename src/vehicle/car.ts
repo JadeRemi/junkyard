@@ -159,7 +159,11 @@ export class Car {
   readonly wheels: Wheel[]
   readonly telemetry: Telemetry = { speed: 0, rpm: 0, gear: 1, absActive: false, tractionActive: false, boost: 1, burning: false }
   /** What is bolted on that changes how it drives. */
-  readonly fitted = { chains: false, boost: false, snorkel: false }
+  readonly fitted = { chains: false, boost: false, snorkel: false, floats: false }
+  /** Asked to swim: with floats fitted and water round it, the car comes up, lies level and drives itself through the water. */
+  swim = false
+  /** Whether it is swimming now. */
+  swimming = false
   /** Whether the driver is asking for the jet at this moment. */
   burn = false
   private tank = 1
@@ -187,6 +191,8 @@ export class Car {
   private leapRest = 0
   /** In the air from a leap: held level until it is down again. */
   private leapt = false
+  /** Seconds left of being turned back onto its wheels in the air, after a leap from its roof. */
+  private righting = 0
   private landing = 0
   private gear = 1
   private shifting = 0
@@ -548,6 +554,8 @@ export class Car {
     this.telemetry.boost = this.tank
 
     // The hull in water: lifted by what it displaces, slowed by what it must push aside, carried by the stream.
+    const swims = this.swim && this.fitted.floats
+    this.swimming = false
     if (water && water.level > floor.y - Math.abs(up.x) * hx - Math.abs(up.z) * hz - 0.4) {
       const columns = 9
       const footprint = (2 * hx * 2 * hz) / columns
@@ -560,7 +568,7 @@ export class Car {
           const foot = add(add(floor, mul(right, a * hx * 0.67)), mul(forward, b * hz * 0.67))
           const under = Math.min(2 * hy, (water.level - foot.y) / Math.max(0.3, up.y))
           if (under <= 0) continue
-          const lift = buoyancy(footprint, under) * (1 - WADE.sinks * this.flooded)
+          const lift = buoyancy(footprint, under) * (swims ? SWIM.lift : 1 - WADE.sinks * this.flooded)
           const point = add(foot, mul(up, under / 2))
           const moving = add(lin, cross(ang, sub(point, at)))
           // What rises through water is held back by it, harder than what moves along.
@@ -592,6 +600,18 @@ export class Car {
         const [pitchI, yawI, rollI] = s.inertia
         const hold = this.wading.afloat * 2.2
         body.addTorque({ x: -ang.x * pitchI * hold, y: -ang.y * yawI * hold, z: -ang.z * rollI * hold }, true)
+        if (swims) {
+          // Swimming: the floats bring it up level whichever way it lay, it is pushed the way the pedals say and
+          // turned the way the wheel says, and what water had got into it is pumped out. Its engine need not be running.
+          this.swimming = true
+          const level = cross(up, { x: 0, y: 1, z: 0 })
+          body.addTorque({ x: level.x * rollI * SWIM.rights, y: 0, z: level.z * rollI * SWIM.rights }, true)
+          const flat = Math.hypot(forward.x, forward.z) || 1
+          const push = s.body.mass * SWIM.push * (asked.throttle - asked.brake) * Math.min(1, this.wading.afloat * 3)
+          body.addForce({ x: (forward.x / flat) * push, y: 0, z: (forward.z / flat) * push }, true)
+          body.addTorque({ x: 0, y: -asked.steer * yawI * SWIM.turns * Math.min(1, this.wading.afloat * 3), z: 0 }, true)
+          this.flooded = Math.max(0, this.flooded - dt / SWIM.pumps)
+        }
       }
     }
 
@@ -608,8 +628,26 @@ export class Car {
     if (this.leapt && standing >= 1 && this.leapRest < LEAP.rest - 0.25) this.landing = 1.1
     else if (this.landing > 0) this.landing -= dt
     if (standing >= 3 && this.leapClock < 0 && this.leapRest < LEAP.rest - 0.25) this.leapt = false
+    // Thrown up from its roof, it is brought round the shortest way until its wheels are under it: about the line
+    // that lies across the way it leans, or — dead upside down, where no way is shorter — about its own length.
+    if (this.righting > 0) {
+      this.righting -= dt
+      const tilt = Math.acos(Math.max(-1, Math.min(1, up.y)))
+      if (tilt < 0.3 || standing >= 3) this.righting = 0
+      else {
+        let axis = cross(up, { x: 0, y: 1, z: 0 })
+        let long = Math.hypot(axis.x, axis.y, axis.z)
+        if (long < 0.08) {
+          axis = forward
+          long = 1
+        }
+        const rate = Math.min(LEAP.turn, tilt * 3.6) / long
+        const blend = Math.min(1, dt * 10)
+        body.setAngvel({ x: ang.x + (axis.x * rate - ang.x) * blend, y: ang.y + (axis.y * rate - ang.y) * blend, z: ang.z + (axis.z * rate - ang.z) * blend }, true)
+      }
+    }
     // A car thrown up by its own suspension is thrown up level and kept so, however slowly it was going.
-    if (standing <= 1 && (fast > 8 || this.leapt)) {
+    if (standing <= 1 && (fast > 8 || this.leapt) && this.righting <= 0) {
       const firm = Math.max(this.leapt ? 0.7 : 0, Math.min(1, (fast * fast) / (45 * 45)))
       const line = { x: lin.x / Math.max(fast, 1e-3), y: lin.y / Math.max(fast, 1e-3), z: lin.z / Math.max(fast, 1e-3) }
       // Its nose follows the line of flight only when that line is worth following: not straight up, off a standing leap.
@@ -652,8 +690,24 @@ export class Car {
    * wheels, during a leap or just after one.
    */
   leap(): boolean {
-    if (this.leapClock >= 0 || this.leapRest > 0 || this.wheels.filter((w) => w.onGround).length < 3) return false
-    this.leapClock = 0
+    if (this.leapClock >= 0 || this.leapRest > 0) return false
+    if (this.wheels.filter((w) => w.onGround).length >= 3) {
+      this.leapClock = 0
+      return true
+    }
+    // On its roof or its side, lying on something: the same kick throws it up off whatever it lies on, and while it
+    // is in the air it is turned back over onto its wheels.
+    const body = this.body
+    const up = turn(body.rotation(), { x: 0, y: 1, z: 0 })
+    const lin = body.linvel()
+    if (up.y > 0.45 || Math.abs(lin.y) > 3) return false
+    this.ray.origin = body.translation()
+    this.ray.dir = { x: 0, y: -1, z: 0 }
+    if (!this.world.castRay(this.ray, 1.7, true, undefined, undefined, undefined, body)) return false
+    body.setLinvel({ x: lin.x * 0.7, y: LEAP.over, z: lin.z * 0.7 }, true)
+    this.righting = 1.6
+    this.leapRest = LEAP.rest
+    this.leapt = true
     return true
   }
 
@@ -680,7 +734,11 @@ export { RAPIER }
 export const BOOST = { lasts: 2.4, push: 10.5, wait: 1.2, refill: 7 }
 
 /** A leap: how long the car squats, how long the push lasts, the speed it leaves the ground at, and the wait before the next. */
-export const LEAP = { squat: 0.13, push: 0.1, speed: 7.4, rest: 1.1 }
+/** Swimming on floats: how many times its plain buoyancy lifts it, how hard it is pushed (m/s²) and turned, how firmly it is brought level, and the seconds it takes to pump a full hull dry. */
+export const SWIM = { lift: 2.6, push: 2.4, turns: 1.3, rights: 9, pumps: 3 }
+
+/** The last two are for a car on its roof: how fast it is thrown up, m/s, and the fastest it is turned back over, rad/s. */
+export const LEAP = { squat: 0.13, push: 0.1, speed: 7.4, rest: 1.1, over: 6.4, turn: 5.2 }
 
 export async function createWorld(step: number, gravity: V3 = { x: 0, y: -GRAVITY, z: 0 }): Promise<RAPIER.World> {
   await RAPIER.init()

@@ -25,6 +25,9 @@ export interface Heard {
   rain: number
   sheltered: number
   night: number
+  /** Water: how near it is, 0 out of hearing .. 1 at its edge; and how hard the car is pushing through it, 0..1. */
+  water: number
+  wading: number
   /** The drones near enough to be heard, nearest first. */
   drones: Array<Place & { heavy: boolean; power: number }>
 }
@@ -77,6 +80,8 @@ export class GameSound {
       rain: e.loop('bedRain'),
       roof: e.loop('bedRainRoof'),
       night: e.loop('bedNight'),
+      river: e.loop('river'),
+      wade: e.loop('wade'),
     }
     this.rotors = Array.from({ length: ROTORS }, (_, k) => e.loop('rotors', k % 2))
   }
@@ -116,6 +121,9 @@ export class GameSound {
     l.rain.set(place.rain)
     l.roof.set(place.rainUnderCover)
     l.night.set(place.night)
+    // Water is heard before it is reached, and more from outside the car than in it; a car in it adds its own wash.
+    l.river.set(h.water * h.water * (h.inside ? 0.5 : 1))
+    l.wade.set(h.wading, 0.85 + h.wading * 0.3)
 
     this.rotors.forEach((rotor, k) => {
       const drone = h.drones[k]

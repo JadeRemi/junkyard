@@ -26,11 +26,12 @@ import { DynamicResolution, QUALITY, type Quality, type QualitySettings } from '
 import { CameraRig } from '../camera/rig'
 import { Hud } from '../ui/hud'
 import { addGround, CAR, Car, createWorld, DRY_ASPHALT, EARTH, RAPIER, type Telemetry } from '../vehicle/car'
+import { groundAt } from '../world/gen/scatter'
 import { sampleGrid } from '../world/gen/terrain'
-import { streamAt, surfaceAt, WATER } from '../world/gen/water'
+import { streamAt, surfaceAt, WATER, waterAt } from '../world/gen/water'
 import type { WorldData } from '../world/gen/types'
 import { buildWorldScene, type Progress, type WorldScene } from './worldscene'
-import { CarRig } from '../vehicle/rig'
+import { BEAM_MODES, type BeamMode, CarRig } from '../vehicle/rig'
 import { loadTurret } from '../vehicle/turretrig'
 import { HIDDEN_LAYER } from './citylod'
 import { GUN, Rounds, Trigger, type Cast, type Strike } from '../vehicle/ballistics'
@@ -42,6 +43,8 @@ import { blowStrength, detectBlow, strikePoint } from '../vehicle/damage'
 import { AMBIENCE, copyAmbience, easeAmbience, Haze, sunDirection, type Ambience, type Location } from '../render/ambience'
 import { surfaceWeather } from '../render/materials/surface'
 import { Fleet, type Drone } from '../drones/fleet'
+import { placeAmbushes, type Ambush } from '../drones/ambush'
+import { ORDNANCE, Ordnance } from '../drones/ordnance'
 import { FleetRig } from '../drones/rig'
 import { clockText, daylight } from '../render/daylight'
 import { Rain } from '../render/rain'
@@ -224,6 +227,20 @@ export class Lab {
   /** Rounds fired at the car, by drones turned against it. */
   private readonly hostile = new Rounds()
   private hostileTracers!: Tracers
+  /** The sheets of the ramps that are steel, by collider; the ramps that have given way; and those whose tyre marks are laid. */
+  private readonly steel = new Set<number>()
+  private readonly given = new Set<number>()
+  private readonly marked = new Set<number>()
+  private slowOn = 0
+  /** How the headlamps are set; F goes round the three. */
+  beamMode: BeamMode = 'normal'
+  /** Told when the driver changes between the view from behind and the view from the seat. */
+  onView: (view: 'chase' | 'cockpit') => void = () => {}
+  /** Told when the headlamps are set another way. */
+  onBeams: (mode: BeamMode) => void = () => {}
+  /** Where drones lie in wait. */
+  ambushes: Ambush[] = []
+  private readonly ordnance = new Ordnance()
   private readonly droneGuns = new Map<number, number>()
   private readonly droneBursts = new Map<number, number>()
   /** Everything that is heard. Off until the player turns it on. */
@@ -271,13 +288,20 @@ export class Lab {
   private readonly loop = new FixedLoop({ rate: 1 / STEP, maxSteps: 4 })
   private readonly input = new Input(window, (code) => {
     if (code === 'F3') this.overlay.toggle()
-    if (code === this.input.bindings.get('view') && this.driving) this.cameraRig.toggle()
+    if (code === this.input.bindings.get('view') && this.driving) {
+      this.cameraRig.toggle()
+      this.onView(this.cameraRig.view)
+    }
     if (code === this.input.bindings.get('gearUp') && this.driving && this.mode === 'drive') this.car.shiftBy(1)
     if (code === this.input.bindings.get('gearDown') && this.driving && this.mode === 'drive') this.car.shiftBy(-1)
     if (code === this.input.bindings.get('turret') && this.driving && this.mode === 'drive') {
       this.carRig.turret.toggle()
       this.selfRaised = false
       this.keptDown = !this.carRig.turret.ready
+    }
+    if (code === this.input.bindings.get('lights') && this.mode === 'drive' && this.loop.scale > 0) {
+      this.beamMode = BEAM_MODES[(BEAM_MODES.indexOf(this.beamMode) + 1) % BEAM_MODES.length]
+      this.onBeams(this.beamMode)
     }
     if (code === this.input.bindings.get('leap') && this.driving && this.mode === 'drive' && this.loop.scale > 0 && this.wallet.owns('leap') && this.car.leap()) this.sound.play('leap')
     if (code === this.input.bindings.get('reset') && this.driving) this.place(this.car.body.translation().z, true)
@@ -365,6 +389,8 @@ export class Lab {
       return { level, ...streamAt(this.level.water, x, z) }
     }
     this.car.surfaceOf = (collider) => {
+      // Steel underfoot: good dry, and like ice with rain on it.
+      if (this.state.location === 'world' && this.steel.has(collider)) return { grip: this.wetness > 0.2 ? 0.46 : 1, rollingResistance: 0.012 }
       if (this.state.location !== 'world' || collider !== this.levelScene.ground) return null
       const at = this.car.body.translation()
       return this.levelScene.paved(at.x, at.z) ? wetted(DRY_ASPHALT, this.wetness, this.puddles, true) : wetted(EARTH, this.wetness, this.puddles, false)
@@ -397,6 +423,7 @@ export class Lab {
     await progress('Materials', 0.14)
     lab.levelScene = await buildWorldScene(level, lab.materials, lab.physics, RAPIER, (stage, share) => progress(stage, 0.14 + share * 0.8))
     lab.levelScene.group.visible = false
+    for (const { ramp, collider } of lab.levelScene.ramps) if (ramp.kind === 'plates' || ramp.kind === 'frame' || ramp.kind === 'flatbed') lab.steel.add(collider.handle)
     lab.casings.ground = (x, z) => (lab.state.location === 'world' ? sampleGrid(level.terrain, level.terrain.height, x, z) : 0)
     lab.carRig.ground = (x, z) => (lab.state.location === 'world' ? sampleGrid(level.terrain, level.terrain.height, x, z) : 0)
     lab.scene.add(lab.levelScene.group)
@@ -419,7 +446,9 @@ export class Lab {
     await progress('Models', 0.94)
     lab.carRig.mountTurret(await loadTurret(`${import.meta.env.BASE_URL}models/turret.glb`), lab.materials.set('grime'))
     await progress('Drones', 0.95)
-    lab.fleet = new Fleet(level, 26, 10, 7)
+    lab.ambushes = PARAMS.calm ? [] : placeAmbushes(level)
+    lab.fleet = PARAMS.calm ? new Fleet(level) : new Fleet(level, 26, 10, 7, {
+      ambushes: lab.ambushes, carriers: 7, rockets: 5, grenadiers: 5, dodgers: 6, posts: lab.salvage.finds.map((f) => ({ x: f.x, y: sampleGrid(level.terrain, level.terrain.height, f.x, f.z), z: f.z })) })
     lab.fleetRig = new FleetRig(lab.scene, lab.fleet, lab.materials.set('grime'))
     lab.arrive()
     await progress('Light', 0.97)
@@ -578,9 +607,10 @@ export class Lab {
    * way it was shoved, in the world. The blow is turned into the car's own frame, lands on the face
    * it came from, marks the body, and throws sparks and dust from the point.
    */
-  private struck(speed: number, direction: { x: number; y: number; z: number }): void {
+  private struck(speed: number, direction: { x: number; y: number; z: number }, from: 'thing' | 'ground' = 'thing'): void {
     let strength = blowStrength(speed)
-    this.sound.play('blow', null, Math.min(1, 0.25 + strength))
+    // Shoved up from below, it has come down on the ground: earth and tyres, not the ring of metal on something hard.
+    this.sound.play(from === 'ground' ? 'thump' : 'blow', null, Math.min(1, 0.25 + strength))
     const body = this.car.body
     const r = body.rotation()
     const at = body.translation()
@@ -677,11 +707,25 @@ export class Lab {
     }
     for (const o of culled) o.frustumCulled = false
     for (const o of samples) o.visible = true
+    // And whatever is hidden until it is wanted — an explosion, a rocket, a searchlight's shaft — is shown for the
+    // making of its shader: met first in the middle of a fight, it would be built then, with the game standing still.
+    // Not the level's own hidden parts: the far city is thousands of meshes, and has had its turn above. Not lights.
+    const hidden: Object3D[] = []
+    const reveal = (o: Object3D): void => {
+      if (o === this.levelScene.group) return
+      if (!o.visible && !(o as { isLight?: boolean }).isLight) {
+        o.visible = true
+        hidden.push(o)
+      }
+      for (const child of o.children) reveal(child)
+    }
+    reveal(this.scene)
     const began = performance.now()
     const seconds = (): string => `${((performance.now() - began) / 1000).toFixed(1)} s`
     report('Shaders', 0)
     await this.post.compile((done, of) => report(`Shaders — ${done} of ${of} · ${seconds()}`, (done / Math.max(1, of)) * 0.7)).catch((error: unknown) => console.warn('Shaders could not be made ready ahead of time', error))
     for (const o of samples) o.visible = false
+    for (const o of hidden) o.visible = false
     for (const o of culled) o.frustumCulled = true
     this.priming = parts + 4
     this.unprime = () => {
@@ -768,19 +812,44 @@ export class Lab {
     }
   }
 
+  /** Told which part of the frame is beginning: `physics`, `update`, `draw`, then `idle` when the frame is done. */
+  onPhase: (name: string) => void = () => {}
+  /** Told when a frame threw; `fatal` when so many in a row have that the game has been stopped. */
+  onFault: (error: unknown, fatal: boolean) => void = () => {}
+  private faults = 0
+
+  /**
+   * One frame, and whatever goes wrong in it kept from taking the rest down: a frame that throws is given up and
+   * the next one tried. Only when frame after frame throws is the game stopped — a picture standing still with
+   * the reason on it, not a page that has silently died.
+   */
   private tick(): void {
+    try {
+      this.frameNow()
+      this.faults = 0
+    } catch (error) {
+      this.faults++
+      const fatal = this.faults >= 30
+      this.onFault(error, fatal)
+      if (fatal) this.stop()
+    }
+  }
+
+  private frameNow(): void {
     const now = performance.now()
     // Nothing is gained by drawing a paused picture or a title screen as fast as a race: they idle.
     const limit = this.priming > 0 ? 0 : this.loop.scale === 0 ? 20 : this.mode === 'attract' ? 30 : this.frameLimit
     if (limit > 0 && now - this.last < 1000 / limit - 2) return
     const dt = Math.min(0.1, (now - this.last) / 1000)
     this.last = now
+    this.onPhase('physics')
     this.resize()
 
     const { steps } = this.loop.advance(dt)
     this.wrapped = false
     if (this.state.location !== 'yard') for (let i = 0; i < steps; i++) this.step(this.loop.step)
     const simulated = performance.now()
+    this.onPhase('update')
     this.wall += dt
     if (this.dayMinutes > 0 && steps > 0) this.state.hour = (this.state.hour + (steps * this.loop.step * 24) / (this.dayMinutes * 60)) % 24
 
@@ -790,7 +859,7 @@ export class Lab {
     const road = wetted(DRY_ASPHALT, this.wetness, this.puddles, true)
     const sand = this.sandUnderCar()
     this.car.surface = { grip: road.grip * (1 - 0.32 * sand), rollingResistance: road.rollingResistance * (1 + 2.5 * sand) }
-    this.fleetRig.update(this.night, this.state.location === 'world' ? this.car.body.translation() : null, this.priming > 0 ? null : this.camera.position)
+    this.fleetRig.update(this.night, this.state.location === 'world' ? this.car.body.translation() : null, this.priming > 0 ? null : this.camera.position, this.ordnance.shells)
     if (this.bakeDue) {
       this.bakeDue = false
       this.materials.bake(this.state.age, this.state.damage, this.state.seed)
@@ -819,8 +888,17 @@ export class Lab {
       this.levelScene.scatter.update(this.camera.position, at)
       const going = this.car.body.linvel()
       for (const hit of this.levelScene.scatter.strike({ x: at.x, z: at.z, heading: this.carPose().heading, vx: going.x, vz: going.z })) this.strikePlant(hit, going)
+      // A fence in the way goes down: a rattle of wire, a little dust, and the car checked no more than by a bush.
+      for (const hit of this.levelScene.fences.strike(at.x, at.z, going.x, going.z)) {
+        this.sound.play('fenceDown', null, Math.min(1, 0.3 + hit.speed / 40))
+        const mass = this.car.body.mass()
+        this.car.body.applyImpulse({ x: -going.x * mass * 0.012, y: 0, z: -going.z * mass * 0.012 }, true)
+        for (let k = 0; k < Math.round(5 * this.quality.particles); k++) this.particles.emit({ x: hit.x + (Math.random() - 0.5) * 2, y: hit.y + Math.random() * 1.2, z: hit.z + (Math.random() - 0.5) * 2, vx: going.x * 0.2 + (Math.random() - 0.5) * 2, vy: 0.6 + Math.random(), vz: going.z * 0.2 + (Math.random() - 0.5) * 2, size: 0.4 + Math.random() * 0.4, growth: 1.4, life: 0.9 + Math.random(), r: 0.5, g: 0.42, b: 0.31, alpha: 0.12 })
+      }
       this.levelScene.crags.update(this.camera.position, at)
-      this.levelScene.containers.update(this.camera.position, at.x, at.z)
+      this.levelScene.fences.update(dt)
+    this.ramps(dt, at)
+    this.levelScene.containers.update(this.camera.position, at.x, at.z)
       // Should the car ever get under the world — through a seam, off an edge — it is put back on the road.
       if (at.y < -700) this.place(at.z, true)
       // With the bar on, the car goes through a post as if it were going half as fast again.
@@ -873,8 +951,10 @@ export class Lab {
     }
     this.post.blur.value = this.wrapped || !this.blurOn || !this.quality.motionBlur ? 0 : Math.min(1, SHUTTER_SECONDS / Math.max(dt, 1e-3))
     const prepared = performance.now()
+    this.onPhase('draw')
     this.post.render()
     const drawn = performance.now()
+    this.onPhase('idle')
     this.spent.physics += (simulated - now - this.spent.physics) * 0.05
     this.spent.update += (prepared - simulated - this.spent.update) * 0.05
     this.spent.draw += (drawn - prepared - this.spent.draw) * 0.05
@@ -1033,6 +1113,11 @@ export class Lab {
     return this.levelScene.crags.stats.waiting === 0
   }
 
+  /** What is still to come round the eye after a change of place: pieces of rock being made, and squares of city being built in full. */
+  get arriving(): { rock: number; city: number } {
+    return { rock: this.levelScene.crags.stats.waiting, city: this.levelScene.city.busy ? 1 : 0 }
+  }
+
   private takeCase(id: number): void {
     this.salvageRig.remove(id)
     const collider = this.cases.get(id)
@@ -1066,7 +1151,7 @@ export class Lab {
     const mass = this.car.body.mass()
     const check = hit.felled ? Math.min(0.16, 0.035 * hit.size) : 0.006 * hit.size
     this.car.body.applyImpulse({ x: -going.x * mass * check, y: 0, z: -going.z * mass * check }, true)
-    this.sound.play(hit.felled ? 'blow' : 'propKnock', null, Math.min(1, 0.2 + speed / 40))
+    this.sound.play('plantHit', null, Math.min(1, (hit.felled ? 0.35 : 0.15) + speed / 45))
     // Cactus is green skin and pale wet flesh; a tree is bark and needles; a bush is twig and dry leaf.
     const cactus = hit.kind === 6
     const woody = hit.kind === 2 || hit.kind === 4
@@ -1180,9 +1265,10 @@ export class Lab {
   }
 
   /** Puts the car down at a point on the ground, facing `heading` (0 is −z, clockwise from above), at rest. */
-  teleport(x: number, z: number, heading: number): void {
+  teleport(x: number, z: number, heading: number, lift = 0): void {
     const body = this.car.body
-    const y = sampleGrid(this.level.terrain, this.level.terrain.height, x, z) + Car.restHeight(CAR) + 0.5
+    // Above the ground as it is drawn and driven on, not only as it is stored: on a face the two differ by metres, and a car put under the one it drives on falls for ever.
+    const y = Math.max(sampleGrid(this.level.terrain, this.level.terrain.height, x, z), groundAt(this.level.terrain, x, z)) + Car.restHeight(CAR) + 0.5 + lift
     body.setTranslation({ x, y, z }, true)
     body.setRotation({ x: 0, y: Math.sin(-heading / 2), z: 0, w: Math.cos(-heading / 2) }, true)
     body.setLinvel({ x: 0, y: 0, z: 0 }, true)
@@ -1334,6 +1420,8 @@ export class Lab {
   private step(dt: number): void {
     const t0 = performance.now()
     this.asked = this.mode === 'drive' ? this.input.controls() : IDLE
+    this.car.fitted.floats = this.wallet.owns('floats')
+    this.car.swim = this.mode === 'drive' && this.driving && this.input.keys.has(this.input.bindings.get('leap'))
     this.car.burn = this.jetHeld || (this.mode === 'drive' && this.driving && this.input.keys.has(this.input.bindings.get('boost')))
     this.car.update(this.asked, dt)
     const t1 = performance.now()
@@ -1348,14 +1436,14 @@ export class Lab {
     this.parts.gun += (t2 - t1 - this.parts.gun) * 0.02
     this.parts.solver += (t3 - t2 - this.parts.solver) * 0.02
     const blow = detectBlow(before, this.car.body.linvel())
-    if (blow) this.struck(blow.speed, blow.direction)
+    if (blow) this.struck(blow.speed, blow.direction, blow.direction.y > 0.7 && this.car.wheels.some((w) => w.onGround) ? 'ground' : 'thing')
     this.odometer -= this.car.body.linvel().z * dt
     // Drones think four times slower than the car is simulated: plenty for things that fly in straight lines.
     this.sinceDrones += dt
     if (this.state.location === 'world' && this.sinceDrones >= 1 / 30) {
       const at0 = this.car.body.translation()
       const v = this.car.body.linvel()
-      this.fleet.update(this.sinceDrones, { x: at0.x, y: at0.y, z: at0.z, vx: v.x, vy: v.y, vz: v.z })
+      this.fleet.update(this.sinceDrones, { x: at0.x, y: at0.y, z: at0.z, vx: v.x, vy: v.y, vz: v.z, ...(this.carRig.turret.ready ? { aim: { x: this.gazeAt.x, y: this.gazeAt.y, z: this.gazeAt.z } } : {}) })
       this.sinceDrones = 0
     }
     // The scenery repeats every period, so the car is quietly carried back by one to drive for ever.
@@ -1451,10 +1539,13 @@ export class Lab {
    * felt comes after, with the front of the blast as it travels outward — see `shock`.
    */
   explode(x: number, y: number, z: number, kg: number, vx = 0, vy = 0, vz = 0): void {
+    // No charge, or a number gone bad: nothing goes off. (The walk outward below would never end from a blast of no size.)
+    if (!(kg > 1e-4) || !Number.isFinite(x + y + z + vx + vy + vz)) return
     this.blaze.burst(x, y, z, kg, vx, vy, vz, this.quality.particles)
     this.sound.play('droneDown', { x, y, z }, Math.min(1, 0.5 + kg * 0.4))
     // Felt as far as the blast is still a twentieth of an atmosphere or so: found by walking out until it is less.
     let reach = fireball(kg)
+    reach = Math.max(0.3, reach)
     while (overpressure(kg, reach) > 5000 && reach < 120) reach *= 1.25
     this.shocks.push({ x, y, z, kg, age: 0, reach, hit: new Set(), car: false, drones: new Set() })
     if (this.state.location !== 'world') return
@@ -1537,6 +1628,98 @@ export class Lab {
       })
       if (front >= s.reach) this.shocks.splice(k, 1)
     }
+  }
+
+  /** How near water is to a place, 0 out of hearing .. 1 at its edge or in it: looked for on rings round the place, the nearest first. */
+  private waterNear(x: number, z: number): number {
+    if (this.state.location !== 'world') return 0
+    const t = this.level.terrain
+    const wet = (px: number, pz: number): boolean => waterAt(t, px, pz) > groundAt(t, px, pz)
+    if (wet(x, z)) return 1
+    for (const [reach, heard] of [[18, 0.85], [40, 0.6], [70, 0.36], [110, 0.16]]) {
+      for (let a = 0; a < 8; a++) if (wet(x + Math.cos((a * Math.PI) / 4) * reach, z + Math.sin((a * Math.PI) / 4) * reach)) return heard
+    }
+    return 0
+  }
+
+  /**
+   * What ramps need looking after as the car goes about: the marks of tyres at the foot of each, laid when the car
+   * first comes near; and the ones nobody trusted, which give way under a car that crawls up them — their sheet is
+   * taken from under it and their boards are boards again. Taken at speed they hold.
+   */
+  private ramps(dt: number, at: { x: number; y: number; z: number }): void {
+    if (this.state.location !== 'world') return
+    let crawling = false
+    for (const { ramp, collider } of this.levelScene.ramps) {
+      const dx = at.x - ramp.x
+      const dz = at.z - ramp.z
+      const away = Math.hypot(dx, dz)
+      if (away > 420) this.marked.delete(ramp.id)
+      if (away > 170) continue
+      const cos = Math.cos(ramp.heading)
+      const sin = Math.sin(ramp.heading)
+      if (!this.marked.has(ramp.id) && ramp.on === undefined) {
+        this.marked.add(ramp.id)
+        // Two dark lines run up to its foot, where everyone who took it put their power down.
+        for (const side of [-0.82, 0.82]) {
+          for (const back of [4.5, 12]) {
+            const x = ramp.x - cos * back - sin * side
+            const z = ramp.z - sin * back + cos * side
+            this.scuffs.mark({ x, y: groundAt(this.level.terrain, x, z) + 0.02, z }, { x: 0, y: 1, z: 0 }, { x: cos, y: 0, z: sin }, 7.6, 0.3, [0.03, 0.03, 0.03], back < 8 ? 0.5 : 0.3)
+          }
+        }
+      }
+      if (this.given.has(ramp.id)) {
+        // Whatever else is made solid again, what has given way stays down.
+        if (collider.isEnabled()) collider.setEnabled(false)
+        continue
+      }
+      if (!ramp.flimsy) continue
+      const along = dx * cos + dz * sin
+      const across = Math.abs(-dx * sin + dz * cos)
+      if (along < ramp.length * 0.35 || along > ramp.length + 0.5 || across > ramp.width / 2) continue
+      if (!this.car.wheels.some((w) => w.onGround && w.ground === collider.handle) || Math.abs(this.car.telemetry.speed) > 6) continue
+      crawling = true
+      if (this.slowOn < 0.45) continue
+      this.given.add(ramp.id)
+      collider.setEnabled(false)
+      this.levelScene.loose.rouse(ramp.x + cos * ramp.length * 0.5, ramp.z + sin * ramp.length * 0.5, ramp.length * 0.5 + 1.5)
+      this.sound.play('propKnock', null, 1)
+      this.sound.play('shatter', null, 0.5)
+    }
+    this.slowOn = crawling ? this.slowOn + dt : 0
+  }
+
+  /** How many ramps have given way under the car. */
+  get rampsGiven(): number {
+    return this.given.size
+  }
+
+  /** The fences: how many sections there are, how many lie flat, and where the first one stands. */
+  get fences(): { sections: number; down: number; first: { x: number; y: number; z: number; heading: number } | null } {
+    const f = this.levelScene.fences
+    return { sections: f.sections, down: f.down, first: f.sections > 0 ? f.where(Math.min(f.sections - 1, 8)) : null }
+  }
+
+  /** Fills the belt, for trying the gun. */
+  rearm(): void {
+    this.magazine.load(10_000)
+  }
+
+  /** Where one drone of each kind is: the first of each still flying. */
+  get kinds(): Record<string, { x: number; y: number; z: number }> {
+    const out: Record<string, { x: number; y: number; z: number }> = {}
+    for (const d of this.fleet.drones) {
+      const name = d.post ? `guard ${d.role}` : d.swarm >= 0 ? 'swarm' : d.role
+      if (!out[name] && d.mode !== 'down') out[name] = { x: d.state.x, y: d.state.y, z: d.state.z }
+    }
+    return out
+  }
+
+  /** The fight in numbers: drones in all, how many are after the car, how many are down, and what is in the air. */
+  get fighting(): { drones: number; attacking: number; down: number; shells: number; 'drones mended': number } {
+    const drones = this.fleet.drones
+    return { drones: drones.length, attacking: drones.filter((d) => d.mode === 'attack').length, down: drones.filter((d) => d.mode === 'down').length, shells: this.ordnance.shells.length, 'drones mended': this.fleet.mended }
   }
 
   /** How many chunks of the city have their plainest buildings built in full round the eye now. */
@@ -1730,6 +1913,39 @@ export class Lab {
         this.droneGuns.set(drone.id, wait)
         continue
       }
+      const from0 = { x: drone.state.x, y: drone.state.y - drone.radius * 0.7, z: drone.state.z }
+      if (drone.role === 'rocket') {
+        // One rocket, then a long wait: it has few, and each takes its time.
+        if (away < 60) {
+          this.droneGuns.set(drone.id, 1)
+          continue
+        }
+        this.droneGuns.set(drone.id, 6 + Math.random() * 4)
+        this.ordnance.rocket(from0, { x: at.x - from0.x, y: at.y + 6 - from0.y, z: at.z - from0.z }, drone.velocity)
+        this.sound.play('rocketLaunch', from0, 1)
+        continue
+      }
+      if (drone.role === 'grenade') {
+        // Only from nearly overhead: a burst, a fifth of a second apart, each thrown at where the car will be when it lands.
+        const level = Math.hypot(drone.state.x - at.x, drone.state.z - at.z)
+        const height = drone.state.y - at.y
+        if (level > 34 || height < 6) {
+          this.droneGuns.set(drone.id, 0.4)
+          continue
+        }
+        const thrown = (this.droneBursts.get(drone.id) ?? 0) + 1
+        this.droneBursts.set(drone.id, thrown % ORDNANCE.grenade.burst)
+        this.droneGuns.set(drone.id, thrown % ORDNANCE.grenade.burst === 0 ? 5 + Math.random() * 3 : 0.2)
+        const fall = Math.sqrt((2 * height) / 9.81)
+        const tx = at.x + v.x * fall + (Math.random() - 0.5) * 7 - from0.x
+        const tz = at.z + v.z * fall + (Math.random() - 0.5) * 7 - from0.z
+        const reach = Math.hypot(tx, tz) || 1
+        const pace = Math.min(ORDNANCE.grenade.thrown, reach / fall)
+        this.ordnance.grenade(from0, { x: (tx / reach) * pace, y: 0.5, z: (tz / reach) * pace })
+        this.sound.play('grenadeThrow', from0, 0.9)
+        continue
+      }
+      if (drone.role === 'carrier') continue
       // A burst is three rounds a tenth of a second apart — five from a hauler — then a pause.
       const long = drone.kind === 'hauler' ? 5 : 3
       const burst = (this.droneBursts.get(drone.id) ?? 0) + 1
@@ -1739,6 +1955,16 @@ export class Lab {
       const aim = solution(from, drone.velocity, { x: at.x, y: at.y + 0.3, z: at.z }, v)
       this.sound.play('droneShot', from)
       this.hostile.fire(from.x + aim.x * (drone.radius + 0.3), from.y + aim.y * (drone.radius + 0.3), from.z + aim.z * (drone.radius + 0.3), aim.x, aim.y, aim.z, this.fleet.condition(drone) === 'sound' ? 0.022 : 0.04, [drone.velocity.x, drone.velocity.y, drone.velocity.z], this.scatter)
+    }
+    // What has been fired or thrown flies on, and goes off where it ends. A rocket trails its motor's smoke and fire.
+    const heat = { x: at.x, y: at.y, z: at.z, vx: v.x, vy: v.y, vz: v.z }
+    for (const burst of this.ordnance.step(dt, heat, (x, z) => this.fleet.nav.ground(x, z))) this.explode(burst.x, burst.y, burst.z, burst.kg)
+    for (const shell of this.ordnance.shells) {
+      if (shell.kind !== 'rocket' || shell.age > ORDNANCE.rocket.burn) continue
+      for (let k = 0; k < Math.round(2 * this.quality.particles); k++) {
+        this.particles.emit({ x: shell.x - shell.vx * 0.012 * (k + 1), y: shell.y - shell.vy * 0.012 * (k + 1), z: shell.z - shell.vz * 0.012 * (k + 1), vx: shell.vx * 0.08 + (Math.random() - 0.5) * 1.5, vy: shell.vy * 0.08 + Math.random() * 0.8, vz: shell.vz * 0.08 + (Math.random() - 0.5) * 1.5, size: 0.3 + Math.random() * 0.25, growth: 1.6, life: 1 + Math.random() * 0.8, r: 0.78, g: 0.76, b: 0.72, alpha: 0.2 })
+      }
+      this.particles.emit({ x: shell.x - shell.vx * 0.01, y: shell.y - shell.vy * 0.01, z: shell.z - shell.vz * 0.01, vx: shell.vx * 0.5, vy: shell.vy * 0.5, vz: shell.vz * 0.5, size: 0.22, growth: -0.6, life: 0.09, r: 1, g: 0.72, b: 0.3, alpha: 0.9 })
     }
     for (const s of this.hostile.step(dt, this.sweepAll)) {
       const collider = s.what as RAPIER.Collider
@@ -1912,7 +2138,7 @@ export class Lab {
     // Headlights come on by themselves as the light goes.
     const want = now.night > 0.4 && this.state.location !== 'yard' ? 1 : 0
     this.beams += (want - this.beams) * Math.min(1, dt * 3)
-    this.carRig.lights(this.beams, this.asked.brake > 0.1 && this.mode === 'drive')
+    this.carRig.lights(this.beams, this.asked.brake > 0.1 && this.mode === 'drive', this.beamMode)
 
     // The sky's light on the scene is re-captured while the place is changing and as the sun moves.
     this.sinceSkyLight += dt
@@ -2129,6 +2355,8 @@ export class Lab {
         rain: this.state.location === 'yard' ? 0 : this.weather.now.rain,
         sheltered: this.shelter,
         night: this.night,
+        water: this.waterNear(at.x, at.z),
+        wading: Math.min(1, this.car.wading.depth * 1.6) * Math.min(1, Math.abs(this.car.telemetry.speed) / 9),
         drones: near.slice(0, 5).map((d) => ({ x: d.state.x, y: d.state.y, z: d.state.z, vx: d.velocity.x, vy: d.velocity.y, vz: d.velocity.z, heavy: d.kind === 'hauler', power: d.power })),
       })
       if (this.magazine.overheated && !this.wasHot) this.sound.play('barrelHot')

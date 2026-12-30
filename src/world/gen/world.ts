@@ -8,8 +8,11 @@ import { raiseLand } from './landform'
 import { buildStreets, findExits } from './streets'
 import { buildTracks } from './tracks'
 import { cragGate, lowerForCrags } from '../volume/crag'
-import { clearGrid } from './scatter'
+import { clearGrid, groundAt } from './scatter'
 import { placeContainers } from './containers'
+import { placeFences } from './fences'
+import { placeRamps } from './ramps'
+import { crossWater } from './spans'
 import { carveWater, findWater, ford, WATER, waterNear } from './water'
 import { RULES, SITE_TYPES, type Road, type Pothole, type Site, type Terrain, type WorldData } from './types'
 
@@ -97,8 +100,15 @@ export function generateWorld(seed: number): WorldData {
   carveWater(terrain, water)
   const sites = placeSites(seed, roads, (x, z) => cityAt(blobs, x, z), terrain)
   levelSites(terrain, sites)
-  const tracks = buildTracks(seed, terrain, roads, sites)
-  ford(terrain, tracks)
+  // Old roads meet water: some on a bridge or a causeway, the rest through a ford, the bed raised for it.
+  const crossed = crossWater(seed, terrain, buildTracks(seed, terrain, roads, sites, water.rivers))
+  const tracks = crossed.tracks
+  const spans = crossed.spans
+  ford(
+    terrain,
+    tracks,
+    spans.filter((s) => s.kind !== 'ruin').flatMap((s) => [{ x: s.ax, z: s.az }, { x: s.bx, z: s.bz }]),
+  )
   const streets = buildStreets(seed, terrain, roads)
   const exits = [
     ...slips.exits,
@@ -182,7 +192,15 @@ export function generateWorld(seed: number): WorldData {
   // Last, when everything built has its ground: the faces become solid rock, and the ground under them is taken down to lie beneath it.
   const clear = clearGrid({ size: RULES.size, roads, tracks, streets, sites, terrain })
   const containers = placeContainers({ seed, size: RULES.size, terrain, sites, roads, tracks }, clear, clearGrid({ size: RULES.size, roads, tracks, streets, sites: [] }), exits)
+  const ramps = placeRamps({ seed, size: RULES.size, terrain, sites, tracks, containers, roads, water }, clearGrid({ size: RULES.size, roads, tracks, streets, sites, terrain, containers, spans }), clearGrid({ size: RULES.size, roads, tracks: [], streets, sites: [] }))
   terrain.gate = cragGate(terrain, clear)
   terrain.crag = lowerForCrags(terrain, terrain.gate)
-  return { seed, size: RULES.size, terrain, roads, crossings, sites, tracks, districts, streets, exits, potholes, obstacles, water, containers }
+  // A bridge's ends are at the height of the ground as it finally is.
+  for (const span of spans) {
+    span.ay = groundAt(terrain, span.ax, span.az)
+    span.by = groundAt(terrain, span.bx, span.bz)
+  }
+  // Last of all, on the land as it will be: the fences of the high ground, clear of everything else.
+  const fences = placeFences({ seed, size: RULES.size, terrain }, clearGrid({ size: RULES.size, roads, tracks, streets, sites, terrain, containers, ramps, spans }))
+  return { seed, size: RULES.size, terrain, roads, crossings, sites, tracks, districts, streets, exits, potholes, obstacles, water, containers, ramps, fences, spans }
 }

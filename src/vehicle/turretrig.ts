@@ -1,4 +1,5 @@
-import { AdditiveBlending, BoxGeometry, CylinderGeometry, DoubleSide, Group, Mesh, MeshBasicNodeMaterial, PlaneGeometry, type BufferGeometry, type Material, type MeshStandardNodeMaterial, type Object3D, type Vector3 } from 'three/webgpu'
+import { mx_noise_float, smoothstep, uniform, uv, vec2, vec3 } from 'three/tsl'
+import { AdditiveBlending, BoxGeometry, CylinderGeometry, DoubleSide, Group, Mesh, MeshBasicNodeMaterial, Plane, PlaneGeometry, Vector3, type BufferGeometry, type Material, type MeshStandardNodeMaterial, type Node, type Object3D } from 'three/webgpu'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { MaterialSet } from '../render/materials/procedural/bake'
 import { mergeStatic } from '../render/merge'
@@ -17,7 +18,10 @@ export interface TurretShapes {
 /** Metres per model unit: the housing comes out 0.6 m across. */
 const SCALE = 0.0585
 /** How far it sinks into the roof well when stowed, metres. */
-const WELL = 0.14
+/** How far the mount goes down into the roof when it is put away, metres: all of it, to the tip of its mast. */
+const WELL = 0.74
+/** The two leaves of the hatch over it: how long each is, how wide, and how far from the middle its hinge is. */
+const HATCH = { long: 0.86, wide: 0.39, hinge: 0.39, thick: 0.014 }
 /** How stiff each sprung part is, 1/s: the barrel's slide, the cradle's nod and the mount's jolt in its ring. */
 const SPRING = { slide: 34, flick: 26, jolt: 30 }
 /** Distance from the pivot to the mouth of the barrel, metres. */
@@ -46,6 +50,11 @@ export class TurretRig {
   /** The sensor pod on its own pivot: it looks about when there is nothing to look at. */
   private readonly eye = new Group()
   private readonly flash = new Group()
+  /** The two leaves of the hatch, each on its hinge; and the roof as a plane, below which none of the mount is drawn. */
+  private readonly leaves: Group[] = []
+  private readonly roof = new Plane(new Vector3(0, 1, 0), 0)
+  private readonly point = new Vector3()
+  private readonly burst = uniform(0)
   private readonly lens: MeshStandardNodeMaterial
   private readonly shroud: MeshStandardNodeMaterial
   /** Each of these is a weight on a spring: where it is, and how fast it is going. */
@@ -69,6 +78,14 @@ export class TurretRig {
     this.lens = lens
     // The shroud round the root of the barrel is the part that shows the heat: dull red, then orange, as the barrel fills.
     this.shroud = worn(0x343d43, grime, 0.62, 0.35, 0.75, { hex: 0xff4a12, intensity: 0 })
+    // What is below the roof is inside the car and is not drawn: going down, the mount passes through the roof's own
+    // plane and is gone at that line, as a thing lowered through a hatch is.
+    for (const material of [armour, dark, composite, accent, lens, this.shroud]) {
+      material.clippingPlanes = [this.roof]
+      material.clipShadows = true
+    }
+    const plate = worn(0x121416, grime, 0.8, 0.1, 0.8)
+    const hinge = worn(0x15171a, grime, 0.46, 0.8, 0.45)
 
     const part = (geometry: BufferGeometry, material: Material, parent: Object3D, x = 0, y = 0, z = 0): Mesh => {
       const mesh = new Mesh(geometry, material)
@@ -79,12 +96,20 @@ export class TurretRig {
       return mesh
     }
 
-    // Fixed to the roof: the ring the mount turns in, and its bolts.
-    part(new CylinderGeometry(0.345, 0.36, 0.028, 40), composite, this.group, 0, 0.014, 0)
-    for (let k = 0; k < 12; k++) {
-      const a = (k / 12) * Math.PI * 2
-      part(new CylinderGeometry(0.011, 0.011, 0.012, 6), dark, this.group, Math.sin(a) * 0.335, 0.032, Math.cos(a) * 0.335)
+    // Fixed to the roof: the frame of the hatch, and the two leaves that close it — each hinged along its outer edge,
+    // lying flat over the opening when shut and thrown right over onto the roof beside it when open.
+    for (const side of [-1, 1]) {
+      part(new BoxGeometry(0.03, 0.02, HATCH.long + 0.06), hinge, this.group, side * (HATCH.hinge + 0.015), 0.01, 0)
+      const leaf = new Group()
+      leaf.position.set(side * HATCH.hinge, 0.024, 0)
+      part(new BoxGeometry(HATCH.wide, HATCH.thick, HATCH.long), plate, leaf, (-side * HATCH.wide) / 2, 0, 0)
+      // A stiffening rib along it and a pull at its free edge.
+      part(new BoxGeometry(HATCH.wide * 0.7, 0.01, 0.03), hinge, leaf, (-side * HATCH.wide) / 2, HATCH.thick / 2 + 0.004, 0.2)
+      part(new BoxGeometry(HATCH.wide * 0.7, 0.01, 0.03), hinge, leaf, (-side * HATCH.wide) / 2, HATCH.thick / 2 + 0.004, -0.2)
+      part(new BoxGeometry(0.02, 0.014, 0.12), hinge, leaf, -side * (HATCH.wide - 0.03), HATCH.thick / 2 + 0.006, 0)
+      this.leaves.push(leaf)
     }
+    for (const end of [-1, 1]) part(new BoxGeometry(HATCH.hinge * 2 + 0.06, 0.02, 0.03), hinge, this.group, 0, 0.01, end * (HATCH.long / 2 + 0.015))
     this.group.add(this.lift)
     this.lift.add(this.ring)
 
@@ -134,23 +159,37 @@ export class TurretRig {
     for (const side of [-1, 1]) part(new BoxGeometry(0.02, 0.05, 0.05), composite, this.barrel, side * 0.05, 0, -(8.82 * SCALE + 0.02))
     mergeStatic(this.barrel)
     mergeStatic(this.eye)
-    // The flash at the muzzle: three leaves of light crossed along the barrel and a disc across it, there for two frames.
-    const fire = new MeshBasicNodeMaterial({ color: 0xffc070, transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false, side: DoubleSide })
-    fire.fog = false
-    for (let k = 0; k < 3; k++) {
-      const leaf = new Mesh(new PlaneGeometry(0.16, 0.5), fire)
-      leaf.rotation.set(Math.PI / 2, (k / 3) * Math.PI, 0, 'ZYX')
-      leaf.position.z = -0.2
+    // The flash at the muzzle: burning gas, not a shape. Four sheets of it crossed along the barrel, each brightest down
+    // its middle and at the muzzle and torn to nothing toward its tip and its edges, no two shots alike; and a soft
+    // bloom of it across the muzzle. There for two frames.
+    const heat = (along: Node<'float'> | null, across: Node<'float'>, reach: number): MeshBasicNodeMaterial => {
+      const fire = new MeshBasicNodeMaterial({ transparent: true, blending: AdditiveBlending, depthWrite: false, side: DoubleSide })
+      fire.fog = false
+      const torn = mx_noise_float(vec3(uv().x.mul(7), uv().y.mul(5), this.burst)).mul(0.5).add(0.5)
+      const tongue = smoothstep(0, 1, across.mul(torn.mul(0.9).add(0.5)).min(1)).oneMinus()
+      // (The bloom across the muzzle has no length to fade along: nothing is asked of numbers alone, which one of the browsers will not build.)
+      const hot = along ? tongue.mul(smoothstep(0, 0.12, along).mul(smoothstep(reach * 0.45, reach, along.add(torn.mul(0.35))).oneMinus())) : tongue.mul(0.8)
+      fire.colorNode = vec3(1.0, 0.78, 0.42).mul(hot.pow(1.6)).mul(3.2).add(vec3(1.0, 0.36, 0.08).mul(hot).mul(1.1))
+      return fire
+    }
+    const sheet = heat(uv().y, uv().x.sub(0.5).abs().mul(2), 1)
+    for (let k = 0; k < 4; k++) {
+      const leaf = new Mesh(new PlaneGeometry(0.26, 0.62, 1, 1), sheet)
+      leaf.rotation.set(Math.PI / 2, (k / 4) * Math.PI, 0, 'ZYX')
+      leaf.position.z = -0.29
       this.flash.add(leaf)
     }
-    const disc = new Mesh(new PlaneGeometry(0.3, 0.3), fire)
-    disc.position.z = -0.03
+    const round = uv().sub(vec2(0.5, 0.5)).length().mul(2)
+    const disc = new Mesh(new PlaneGeometry(0.46, 0.46), heat(null, round, 1))
+    disc.position.z = -0.04
     this.flash.add(disc)
     this.flash.position.z = -MUZZLE
     this.flash.visible = false
     this.barrel.add(this.flash)
     mergeStatic(this.ring)
-    mergeStatic(this.group)
+    for (const leaf of this.leaves) mergeStatic(leaf)
+    mergeStatic(this.group, { keep: new Set<Object3D>([this.lift, ...this.leaves]) })
+    for (const leaf of this.leaves) this.group.add(leaf)
   }
 
   /**
@@ -162,6 +201,7 @@ export class TurretRig {
     this.flickRate += 0.55
     this.joltRate += (Math.random() - 0.5) * 0.5
     this.lit = 0.045
+    this.burst.value = Math.random() * 100
     this.flash.rotation.z = Math.random() * Math.PI
     this.flash.scale.setScalar(0.75 + Math.random() * 0.6)
   }
@@ -198,11 +238,22 @@ export class TurretRig {
     ;[this.flick, this.flickRate] = spring(this.flick, this.flickRate, SPRING.flick)
     ;[this.jolt, this.joltRate] = spring(this.jolt, this.joltRate, SPRING.jolt)
     this.barrel.position.z = this.slide
-    // Rising: fast at first, slowing, a little past its seat and back onto it.
-    const t = Math.min(1, Math.max(0, aim.raised))
+    // The hatch first, then the mount: the leaves swing right over onto the roof in the first third of the time, and
+    // only then does the mount come up through the opening — fast at first, slowing, a little past its seat and back
+    // onto it. Going away it is the same the other way about: down, then shut over it.
+    const raised = Math.min(1, Math.max(0, aim.raised))
+    const open = Math.min(1, raised / 0.32)
+    const swung = open * open * (3 - 2 * open) * (Math.PI - 0.1)
+    this.leaves[0].rotation.z = swung
+    this.leaves[1].rotation.z = -swung
+    const t = Math.min(1, Math.max(0, (raised - 0.26) / 0.74))
     const eased = 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2
     this.lift.position.y = (eased - 1) * WELL
-    this.lift.visible = aim.raised > 0.02
+    this.lift.visible = raised > 0.26
+    // The roof's plane, where it is now: through the foot of the mount, facing the way the roof faces.
+    this.group.updateWorldMatrix(true, false)
+    this.roof.normal.set(0, 1, 0).transformDirection(this.group.matrixWorld)
+    this.roof.constant = -this.roof.normal.dot(this.point.set(0, 0.012, 0).applyMatrix4(this.group.matrixWorld))
     this.ring.rotation.y = aim.yaw + this.jolt * 0.02
     this.cradle.rotation.x = aim.pitch + this.flick * 0.02
     this.lit -= dt

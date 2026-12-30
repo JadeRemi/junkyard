@@ -42,10 +42,21 @@ it('lets nothing stand steeper than the ground it is made of can', () => {
   const n = t.resolution
   const cell = t.size / (n - 1)
   let steepest = 0
+  // Not where a hillside was cut into a shelf for a road: that bank was made by hands, and stands as steep as they left it.
+  const cut = new Uint8Array(n * n)
+  for (const track of world.tracks) {
+    if (!track.shelf) continue
+    for (let p = 0; p < track.count; p++) {
+      if (!track.shelf[p]) continue
+      const ci = Math.round((track.x[p] / t.size + 0.5) * (n - 1))
+      const cj = Math.round((track.z[p] / t.size + 0.5) * (n - 1))
+      for (let dj = -5; dj <= 5; dj++) for (let di = -5; di <= 5; di++) if (ci + di >= 0 && cj + dj >= 0 && ci + di < n && cj + dj < n) cut[(cj + dj) * n + ci + di] = 1
+    }
+  }
   for (let j = 1; j < n - 1; j += 2) {
     for (let i = 1; i < n - 1; i += 2) {
       const k = j * n + i
-      if (t.rock[k] === 0) continue
+      if (t.rock[k] === 0 || cut[k]) continue
       // The land as it was worn, before the ground under the solid rock of the faces was taken down.
       const was = (at: number): number => t.height[at] + (t.crag ? t.crag[at] : 0)
       steepest = Math.max(steepest, Math.abs(was(k) - was(k + 1)) / cell, Math.abs(was(k) - was(k + n)) / cell)

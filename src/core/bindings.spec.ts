@@ -27,7 +27,7 @@ it('swaps two actions when one is given the other one\'s key', () => {
   const b = new Bindings()
   expect(b.set('leap', 'KeyG')).toBe(true)
   expect(b.get('leap')).toBe('KeyG')
-  expect(b.actionFor('KeyF')).toBeNull()
+  expect(b.actionFor('KeyP')).toBeNull()
   expect(b.set('turret', 'KeyG')).toBe(true)
   expect(b.get('turret')).toBe('KeyG')
   expect(b.get('leap')).toBe('KeyT')

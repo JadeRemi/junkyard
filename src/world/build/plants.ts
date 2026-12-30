@@ -153,6 +153,38 @@ export function juniper(seed: number, coarse = false): MeshArrays {
  * outside lying over, the oldest dried to straw and hanging down the stub of trunk under it; and on
  * some, the dry stalk it flowered on years ago.
  */
+/**
+ * Reeds: a clump of tall narrow blades standing in the wet at a water's edge, each bending its own way at the top,
+ * green where the season has left them green and straw where it has not, with here and there a dark seed head.
+ * One unit tall.
+ */
+export function reed(seed: number, coarse = false): MeshArrays {
+  const rng = random(seed)
+  const out = soup()
+  const blades = coarse ? 16 : 54
+  for (let b = 0; b < blades; b++) {
+    const angle = rng() * Math.PI * 2
+    const out0 = Math.sqrt(rng()) * 0.26
+    const root: V = [Math.cos(angle) * out0, -0.02, Math.sin(angle) * out0]
+    // Mostly up; leaning outward a little, more toward the outside of the clump.
+    const lean = between(rng, 0.03, 0.22) + out0 * 0.5
+    const way = angle + between(rng, -0.8, 0.8)
+    const dir = unit([Math.cos(way) * lean, 1, Math.sin(way) * lean])
+    const across = unit(cross(dir, [Math.cos(way + 1.4), 0, Math.sin(way + 1.4)]))
+    const length = between(rng, 0.55, 1)
+    const tint = rng() < 0.3 ? between(rng, 0.05, 0.3) : between(rng, 0.7, 1)
+    const n = unit([Math.cos(angle) * 0.5, 0.6, Math.sin(angle) * 0.5])
+    blade(out, root, dir, across, length, coarse ? 0.03 : 0.016, n, clamp(0.5 + out0 * 1.4), tint, 0.9)
+    if (!coarse && b % 9 === 0) {
+      // A seed head: a short dark spindle on a stalk of its own.
+      const top = along(root, dir, length * 0.98)
+      limb(out, along(root, dir, length * 0.7), top, 0.004, 0.004, 3, 0.5, 0.6, 0.9)
+      limb(out, top, along(top, dir, 0.12), 0.014, 0.008, 4, 0.34, 0.9, 1)
+    }
+  }
+  return finish(out)
+}
+
 export function yucca(seed: number, coarse = false): MeshArrays {
   const rng = random(seed)
   const out = soup()

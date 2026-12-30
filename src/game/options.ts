@@ -41,6 +41,9 @@ export const OPTIONS = {
   wing: toggle(false),
   steps: toggle(false),
   snorkel: toggle(false),
+  /** How the headlamps were last set, and which view the car was last driven from: both come back as they were left. */
+  headlamps: oneOf('normal', ['normal', 'far', 'dim'] as const),
+  view: oneOf('chase', ['chase', 'cockpit'] as const),
   /** Real minutes one day takes; `off` stops the clock. */
   dayLength: oneOf('48', ['off', '12', '24', '48'] as const),
   weather: oneOf('auto', ['auto', 'clear', 'haze', 'cloudy', 'overcast', 'fog', 'rain', 'storm', 'dust'] as const),

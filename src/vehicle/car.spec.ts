@@ -373,6 +373,60 @@ it('settles sooner after a drop with the handbrake held, and is not pulled down 
   expect(Math.abs(held.fall - free.fall)).toBeLessThan(0.005)
 })
 
+it('leaps from its roof and comes down on its wheels', async () => {
+  for (const turn of [Math.PI, Math.PI * 0.55]) {
+    const { car, run } = await rig()
+    // Laid on its roof — or on its side — a little above the ground, and left to settle there.
+    car.body.setRotation({ x: 0, y: 0, z: Math.sin(turn / 2), w: Math.cos(turn / 2) }, true)
+    car.body.setTranslation({ x: 0, y: 1.1, z: 0 }, true)
+    run(2, () => IDLE)
+    const before = car.body.rotation()
+    expect(1 - 2 * (before.x * before.x + before.z * before.z)).toBeLessThan(0.3)
+    expect(car.leap()).toBe(true)
+    // Not twice at once.
+    expect(car.leap()).toBe(false)
+    let highest = 0
+    run(4, () => {
+      highest = Math.max(highest, car.body.translation().y)
+      return IDLE
+    })
+    const q = car.body.rotation()
+    expect(1 - 2 * (q.x * q.x + q.z * q.z)).toBeGreaterThan(0.95)
+    expect(car.wheels.filter((w) => w.onGround).length).toBeGreaterThanOrEqual(3)
+    expect(highest).toBeGreaterThan(1.6)
+  }
+  // On its wheels in the air there is nothing to leap from.
+  const { car } = await rig()
+  car.body.setTranslation({ x: 0, y: 6, z: 0 }, true)
+  car.update(IDLE, STEP)
+  expect(car.leap()).toBe(false)
+})
+
+it('swims on its floats: sunk, it comes up, lies level and drives forward; without them it stays down', async () => {
+  const sunk = async (floats: boolean): Promise<{ y: number; went: number; upright: number; swimming: boolean }> => {
+    const { car, run } = await rig()
+    // Three metres of still water over the ground it stands on.
+    car.waterAt = () => ({ level: 3, vx: 0, vz: 0 })
+    car.fitted.floats = floats
+    run(4, () => IDLE)
+    const from = car.body.translation().z
+    car.swim = true
+    run(8, () => ({ ...IDLE, throttle: 1 }))
+    const q = car.body.rotation()
+    return { y: car.body.translation().y, went: from - car.body.translation().z, upright: 1 - 2 * (q.x * q.x + q.z * q.z), swimming: car.swimming }
+  }
+  const without = await sunk(false)
+  const with_ = await sunk(true)
+  figures['swim'] = `floats ${with_.y.toFixed(2)} m up in 3 m of water and goes ${with_.went.toFixed(0)} m in 8 s; without floats sits at ${without.y.toFixed(2)} m`
+  expect(without.swimming).toBe(false)
+  expect(without.y).toBeLessThan(1.4)
+  expect(with_.swimming).toBe(true)
+  expect(with_.y).toBeGreaterThan(without.y + 1)
+  expect(with_.y).toBeLessThan(3.6)
+  expect(with_.went).toBeGreaterThan(8)
+  expect(with_.upright).toBeGreaterThan(0.9)
+})
+
 it('climbs loose ground on chains that the bare tyre spins on, and gives a little away on tarmac', async () => {
   // A slope of 65 %: more than earth holds a bare tyre on, less than it holds a chained one.
   const angle = Math.atan(0.65)
