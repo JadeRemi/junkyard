@@ -1,10 +1,10 @@
-import { stream } from '../../core/rng'
+import { random, stream } from '../../core/rng'
 import { sampleGrid } from '../gen/terrain'
 import type { Track, WorldData } from '../gen/types'
 import { LEAF, LeafSoup } from './foliage'
 import { BoxSoup } from './boxes'
 import { districtAt, DISTRICTS, drawBuilding } from '../gen/districts'
-import { ARCHETYPES, building, LONG, plain, SKINS, type Fate, type Skin } from './building'
+import { ARCHETYPES, building, LONG, MODULE, plain, SKINS, type Fate, type Skin } from './building'
 import type { LooseProp } from './loose'
 import { buildMega, MEGA, planMega, type Mega } from './mega'
 
@@ -15,7 +15,7 @@ const CELL = 4
 /** Most buildings built in full; past that a street's buildings are plain masses. */
 const DETAILED = 700
 /** Most street fronts given the plain building — floors, window wall, roof — before the rest fall back to a mass. */
-const PLAINER = 2600
+const PLAINER = 5200
 /** A street that comes off a highway has nothing built on it this far, metres: that is its ramp. */
 const RAMP_CLEAR = 78
 /** The pavement either side of a street: how wide, and how far its top stands above the ground. */
@@ -29,8 +29,26 @@ export interface CityChunk {
   parts: Record<Skin, BoxSoup>
   /** The same buildings as one plain box each, for when the chunk is too far off for anything else to show. */
   far: BoxSoup
+  /** The plainest buildings of the chunk, as the banded blocks they are from far off. */
+  back: Record<Skin, BoxSoup>
+  /** Those same buildings, `BACK` numbers each, for building any of them in full when the eye is near: see `backBuilding`. */
+  backLots: number[]
   /** Every leaf of what grows on its buildings, a square of the city at a time, each with its middle. */
   leaves: Map<string, { x: number; z: number; soup: LeafSoup }>
+}
+
+/** Numbers kept for each of a chunk's plainest buildings: x, the height of its floor, z, its turn, depth, front, height, and which wall it has. */
+export const BACK = 8
+
+/**
+ * One of a chunk's plainest buildings built in full, where it stands: the same block the banded mass stands for,
+ * with its floors, fins, canopy, balconies and the rest. The same building every time it is asked for. Built only
+ * for the part of the city the eye is in — there are too many of them to hold all at once.
+ */
+export function backBuilding(lots: ArrayLike<number>, k: number, into: Record<Skin, BoxSoup>): void {
+  const [cx, base, cz, yaw, depth, front, tall, wall] = [lots[k], lots[k + 1], lots[k + 2], lots[k + 3], lots[k + 4], lots[k + 5], lots[k + 6], lots[k + 7]]
+  const made = plain({ x0: -depth / 2, x1: depth / 2, z0: -front / 2, z1: front / 2, height: tall, roadSide: 1 }, wall === 0 ? 'cast' : 'panel', random(Math.floor(cx * 31 + cz * 17) >>> 0), 0)
+  for (const skin of SKINS) into[skin].takeTurned(made[skin], yaw, cx, base, cz)
 }
 
 /** A box something can run into: centre, half extents, turned about the vertical. */
@@ -132,29 +150,69 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
     const cx = Math.floor(x / CHUNK)
     const cz = Math.floor(z / CHUNK)
     const key = `${cx},${cz}`
-    if (!chunks.has(key)) chunks.set(key, { x: (cx + 0.5) * CHUNK, z: (cz + 0.5) * CHUNK, parts: emptyParts(), far: new BoxSoup(), leaves: new Map() })
+    if (!chunks.has(key)) chunks.set(key, { x: (cx + 0.5) * CHUNK, z: (cz + 0.5) * CHUNK, parts: emptyParts(), far: new BoxSoup(), leaves: new Map(), back: emptyParts(), backLots: [] })
     return chunks.get(key)!
   }
-  const ground = (cx: number, cz: number, ux: number, uz: number, depth: number, front: number): number => {
-    let lowest = Infinity
-    for (const [d, f] of [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]]) lowest = Math.min(lowest, sampleGrid(world.terrain, world.terrain.height, cx + ux * d * depth - uz * f * front, cz + uz * d * depth + ux * f * front))
-    return lowest - 1.5
+  /** The lowest and the highest the ground is under a rectangle: at its corners, the middles of its sides and its own middle. */
+  const lie = (cx: number, cz: number, ux: number, uz: number, depth: number, front: number): { low: number; high: number } => {
+    let low = Infinity
+    let high = -Infinity
+    for (const d of [-0.5, 0, 0.5]) {
+      for (const f of [-0.5, 0, 0.5]) {
+        const y = sampleGrid(world.terrain, world.terrain.height, cx + ux * d * depth - uz * f * front, cz + uz * d * depth + ux * f * front)
+        low = Math.min(low, y)
+        high = Math.max(high, y)
+      }
+    }
+    return { low, high }
   }
-  /** A paved apron from the pavement's back edge to the far side of a lot, level, on a footing that goes into the ground. */
-  const apron = (cx: number, cz: number, ux: number, uz: number, depth: number, front: number, back: number): void => {
+  /**
+   * A paved apron from the pavement's back edge to the far side of a lot: level, its top at the highest the ground
+   * is under it, its sides going down past the lowest. Says how high its top is — what stands on the lot stands on
+   * that, a whole storey showing at its foot, nothing of it in the ground.
+   */
+  const apron = (cx: number, cz: number, ux: number, uz: number, depth: number, front: number, back: number): number => {
     const reach = back - PAVEMENT.width + 0.4
     const ax = cx - (ux * reach) / 2
     const az = cz - (uz * reach) / 2
-    let highest = -Infinity
-    for (const [d, f] of [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]]) highest = Math.max(highest, sampleGrid(world.terrain, world.terrain.height, ax + ux * d * (depth + reach) - uz * f * front, az + uz * d * (depth + reach) + ux * f * front))
-    chunkAt(cx, cz).parts.cast.addTurned(ax, highest + PAVEMENT.rise - 1.5, az, depth + reach, 3, front + 3, Math.atan2(-uz, ux))
+    const { low, high } = lie(ax, az, ux, uz, depth + reach, front + 3)
+    const top = high + PAVEMENT.rise
+    chunkAt(cx, cz).parts.cast.addTurned(ax, (top + low - 1.2) / 2, az, depth + reach, top - low + 1.2, front + 3, Math.atan2(-uz, ux))
+    return top
   }
-  const mass = (cx: number, cz: number, ux: number, uz: number, depth: number, front: number, height: number, skin: Skin): void => {
-    const base = ground(cx, cz, ux, uz, depth, front)
-    const tall = Math.round(height / 3.2) * 3.2
+  /** A building with no apron under it stands on a plinth of its own: a course of concrete from under the ground to its floor. */
+  const plinth = (cx: number, cz: number, ux: number, uz: number, depth: number, front: number): number => {
+    const { low, high } = lie(cx, cz, ux, uz, depth, front)
+    const top = high + 0.35
+    chunkAt(cx, cz).parts.cast.addTurned(cx, (top + low - 1.2) / 2, cz, depth + 0.7, top - low + 1.2, front + 0.7, Math.atan2(-uz, ux))
+    return top
+  }
+  /** To a whole number of bays or storeys: a wall that is not ends its windows part-way through one. */
+  const whole = (metres: number): number => Math.max(MODULE, Math.round(metres / MODULE) * MODULE)
+  /**
+   * The plainest building there is, for where there are too many to build each in full: still a whole number of bays
+   * each way and of storeys up, so its windows end where a window ends; a ring of concrete standing out at every
+   * third floor, solid corners, and a parapet round the roof — a block with floors, not a box with a picture on it.
+   */
+  const mass = (cx: number, cz: number, ux: number, uz: number, deep: number, wide: number, height: number, skin: Skin, floor?: number): void => {
+    const depth = whole(deep)
+    const front = whole(wide)
+    const base = floor ?? plinth(cx, cz, ux, uz, depth, front)
+    const tall = whole(height)
     const yaw = Math.atan2(-uz, ux)
-    chunkAt(cx, cz).parts[skin].addTurned(cx, base + tall / 2, cz, depth, tall, front, yaw)
-    chunkAt(cx, cz).far.addTurned(cx, base + tall / 2, cz, depth, tall, front, yaw)
+    const chunk = chunkAt(cx, cz)
+    chunk.back[skin].addTurned(cx, base + tall / 2, cz, depth, tall, front, yaw)
+    chunk.backLots.push(cx, base, cz, yaw, depth, front, tall, skin === 'facade' ? 0 : 1)
+    for (let y = MODULE * 3; y < tall - 0.1; y += MODULE * 3) chunk.back.cast.addTurned(cx, base + y, cz, depth + 0.5, 0.7, front + 0.5, yaw)
+    const c = Math.cos(yaw)
+    const sn = Math.sin(yaw)
+    for (const [lx, lz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const px = (lx * (depth - MODULE * 0.5 + 0.3)) / 2
+      const pz = (lz * (front - MODULE * 0.5 + 0.3)) / 2
+      chunk.back.cast.addTurned(cx + px * c + pz * sn, base + tall / 2, cz - px * sn + pz * c, MODULE * 0.5, tall, MODULE * 0.5, yaw)
+    }
+    chunk.back.cast.addTurned(cx, base + tall + 0.45, cz, depth + 0.4, 0.9, front + 0.4, yaw)
+    chunk.far.addTurned(cx, base + tall / 2, cz, depth, tall, front, yaw)
     lots.push(cx, cz, depth / 2, front / 2, yaw, base + tall)
     solids.push({ x: cx, y: base + 8, z: cz, hx: depth / 2, hy: 8, hz: front / 2, yaw })
   }
@@ -260,7 +318,7 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
           continue
         }
         rect(cx, cz, ux, uz, depth + 4, front + 4, true)
-        apron(cx, cz, ux, uz, depth, front, back)
+        const floor = apron(cx, cz, ux, uz, depth, front, back)
         // As tall as its district builds, taller toward the district's middle; the long kinds have their own heights.
         const range = district ? DISTRICTS[district.kind].height : ([26, 220] as [number, number])
         const height = long ? 3.2 * Math.round(long.floors[0] + rng() * (long.floors[1] - long.floors[0])) : range[0] + (range[1] - range[0]) * rng() * (0.35 + 0.65 * density)
@@ -269,7 +327,7 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
           detailed++
           // Built about its own centre with the street toward −x, then turned to face it.
           const made = building({ x0: -depth / 2, x1: depth / 2, z0: -front / 2, z1: front / 2, height, roadSide: 1 }, kind, rng, 0.45, fate)
-          const base = ground(cx, cz, ux, uz, depth, front)
+          const base = floor
           const yaw = Math.atan2(-uz, ux)
           const chunk = chunkAt(cx, cz)
           const c = Math.cos(yaw)
@@ -284,7 +342,7 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
           }
           if (fate === 'overgrown') green.push(cx, base, cz, yaw, depth / 2, front / 2)
           const tall = Math.round(height / 3.2) * 3.2
-          chunk.far.addTurned(cx, base + tall / 2, cz, depth, tall, front, yaw)
+          chunk.far.addTurned(cx, base + tall / 2, cz, whole(depth), tall, whole(front), yaw)
           lots.push(cx, cz, depth / 2, front / 2, yaw, base + tall)
           for (const f of made.footings) {
             const lx = (f.x0 + f.x1) / 2
@@ -298,15 +356,15 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
           if (plainer < PLAINER) {
             plainer++
             const made = plain({ x0: -d2 / 2, x1: d2 / 2, z0: -f2 / 2, z1: f2 / 2, height, roadSide: 1 }, rng() < 0.6 ? 'panel' : 'cast', rng, 0.3)
-            const base = ground(cx, cz, ux, uz, d2, f2)
+            const base = floor
             const yaw = Math.atan2(-uz, ux)
             const chunk = chunkAt(cx, cz)
             for (const skin of SKINS) chunk.parts[skin].takeTurned(made[skin], yaw, cx, base, cz)
             const tall = Math.round(height / 3.2) * 3.2
-            chunk.far.addTurned(cx, base + tall / 2, cz, d2, tall, f2, yaw)
+            chunk.far.addTurned(cx, base + tall / 2, cz, whole(d2), tall, whole(f2), yaw)
             lots.push(cx, cz, d2 / 2, f2 / 2, yaw, base + tall)
             solids.push({ x: cx, y: base + 8, z: cz, hx: d2 / 2, hy: 8, hz: f2 / 2, yaw })
-          } else mass(cx, cz, ux, uz, d2, f2, height, rng() < 0.7 ? 'facade' : 'panel')
+          } else mass(cx, cz, ux, uz, d2, f2, height, rng() < 0.7 ? 'facade' : 'panel', floor)
         }
         s += front + 5 + rng() * 12
       }
@@ -506,7 +564,11 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
       // As tall as its district builds: the back of a district of towers is towers, the back of the old part is low.
       const district = districtAt(world.districts, cx, cz)
       const range = district ? DISTRICTS[district.kind].height : ([60, 300] as [number, number])
-      mass(cx, cz, ux, uz, depth, front, range[0] * 1.15 + (range[1] - range[0]) * rng() * (0.45 + 0.55 * density), rng() < 0.7 ? 'facade' : 'panel')
+      const height = range[0] * 1.15 + (range[1] - range[0]) * rng() * (0.45 + 0.55 * density)
+      const skin: Skin = rng() < 0.7 ? 'facade' : 'panel'
+      // Too many of these to build each in full — the whole city is made at once and that would not fit in memory:
+      // each is the banded block, whole bays and storeys, on a plinth.
+      mass(cx, cz, ux, uz, depth, front, height, skin)
     }
   }
   return { chunks: [...chunks.values()], solids, loose, lots, crossings, bridges, megas, green }

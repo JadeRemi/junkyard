@@ -91,6 +91,9 @@ export function openingsFor(roads: Road[], exits: Array<{ road: number; station:
   return all
 }
 
+/** How an open road ends: over how many stations it runs down into the ground, and how far down it is by its last one, metres. */
+const ENDING = { stations: 8, dive: 1.8 }
+
 export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMeshes {
   const surface = new Strip()
   const structure = new Strip()
@@ -101,8 +104,30 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
   const divided = road.kind === 'loop'
   const last = road.closed ? road.count : road.count - 1
 
+  // A road that is not a ring has two ends, and neither is a clean cut across it: over its last stations it runs down
+  // into the ground it lies on, its parapets stop short with a closed end, and sand lies deeper on it the nearer the end.
+  // Only the highways that cross the map have loose ends; a slip road's ends are where it joins another road.
+  const fromEnd = (i: number): number => (road.kind === 'secondary' ? Math.min(i, road.count - 1 - i) : Infinity)
+  const framed = (i: number): ReturnType<typeof frame> => {
+    const f = frame(road, i)
+    const e = fromEnd(i)
+    if (e < ENDING.stations && road.carriage[i] !== 3) f.y -= ENDING.dive * (1 - e / ENDING.stations) ** 2
+    return f
+  }
+  const bare = (i: number): boolean => fromEnd(i) < ENDING.stations - 2
+  const sanded = (i: number): number => Math.max(road.sand[i], 1 - fromEnd(i) / (ENDING.stations * 1.6))
+
   const at = (f: ReturnType<typeof frame>, across: number, rise: number): number[] => [f.x + f.rx * across, f.y + f.slope * across + rise, f.z + f.rz * across]
-  const depthAt = (i: number): number => (road.carriage[i % road.count] === 3 ? 2.4 : 2.3)
+  // How far below the surface the concrete goes. On a bridge, the depth of its deck. Anywhere else, down into the
+  // ground under both edges: a road on a bank has sides that reach the ground, and no gap under them to drive into.
+  const depthAt = (i: number): number => {
+    const k = i % road.count
+    if (road.carriage[k] === 3) return 2.4
+    const f = frame(road, k)
+    const reach = road.width / 2 + PARAPET.width
+    const lowest = Math.min(sampleGrid(terrain, terrain.height, f.x - f.rx * reach, f.z - f.rz * reach), sampleGrid(terrain, terrain.height, f.x + f.rx * reach, f.z + f.rz * reach))
+    return Math.max(2.3, road.y[k] - lowest + 1)
+  }
 
   // A span that has come down: a slab in one piece, still hanging on its pier at one end, its other end on the ground,
   // rolled a little to one side as it fell.
@@ -113,29 +138,44 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
     const roll = (a % 2 === 0 ? 1 : -1) * 0.055
     return { ...f, y: road.y[a] + (foot - road.y[a]) * t, slope: f.slope + roll * Math.min(1, t * 4) }
   }
-  let f0 = frame(road, 0)
+  // A slip road's two ends are closed faces of concrete, not the open end of a shell.
+  if (road.kind === 'ramp') {
+    for (const i of [0, road.count - 1]) {
+      const f = framed(i)
+      piers.addTurned(f.x, f.y - depthAt(i) / 2 + 0.02, f.z, road.width + PARAPET.width * 2, depthAt(i), 0.4, Math.atan2(-f.rz, f.rx))
+    }
+  }
+  let f0 = framed(0)
   for (let i = 0; i < last; i++) {
     const j = (i + 1) % road.count
-    let f1 = frame(road, j)
+    let f1 = framed(j)
     const fall = fallIn(i)
     if (fall) {
-      f0 = dropped(frame(road, i), i, fall)
+      f0 = dropped(framed(i), i, fall)
       f1 = dropped(f1, j, fall)
-    } else if (i > 0 && fallIn(i - 1)) f0 = frame(road, i)
+    } else if (i > 0 && fallIn(i - 1)) f0 = framed(i)
     const v0 = i * road.spacing
     const v1 = (i + 1) * road.spacing
     const d0 = depthAt(i)
     const d1 = depthAt(j)
 
     surface.quad(at(f0, -half, 0), at(f0, half, 0), at(f1, -half, 0), at(f1, half, 0), 0, road.width, v0, v1)
-    surface.tint([road.wear[i], road.sand[i], 0], [road.wear[j], road.sand[j], 0])
+    surface.tint([road.wear[i], sanded(i), 0], [road.wear[j], sanded(j), 0])
     hit.quad(at(f0, -half, 0), at(f0, half, 0), at(f1, -half, 0), at(f1, half, 0), 0, 0, 0, 0)
 
     // The cross-section in concrete, as a chain of edges swept along the road.
     const outer = half + PARAPET.width
+    const tail = bare(i) || bare(j)
+    // Where the parapets stop before the road's end, each shows a closed end of concrete, set a little into the deck.
+    if (!road.closed && tail !== (bare(j) || bare(Math.min(road.count - 1, j + 1))) && !fall) {
+      for (const side of [-1, 1]) {
+        const across = side * (half + PARAPET.width / 2)
+        piers.addTurned(f1.x + f1.rx * across, f1.y + f1.slope * across + PARAPET.height / 2 - 0.3, f1.z + f1.rz * across, PARAPET.width, PARAPET.height + 0.6, 0.3, Math.atan2(-f1.rz, f1.rx))
+      }
+    }
     // Where a lane comes on, the parapet is left out and the deck runs level to its outer edge.
     const chain: Array<[number, number, number, number, boolean]> = [
-      ...((open?.left.has(i) || fall
+      ...((open?.left.has(i) || fall || tail
         ? [
             [-outer, -1, -outer, 0, false],
             [-outer, 0, -half, 0, true],
@@ -145,7 +185,7 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
             [-outer, PARAPET.height, -half, PARAPET.height, true],
             [-half, PARAPET.height, -half, 0, true],
           ]) as Array<[number, number, number, number, boolean]>),
-      ...((open?.right.has(i) || fall
+      ...((open?.right.has(i) || fall || tail
         ? [
             [half, 0, outer, 0, true],
             [outer, 0, outer, -1, false],
@@ -155,7 +195,8 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
             [half, PARAPET.height, outer, PARAPET.height, true],
             [outer, PARAPET.height, outer, -1, true],
           ]) as Array<[number, number, number, number, boolean]>),
-      [outer, -1, -outer, -1, false],
+      // The underside is as solid as the top: nothing comes up through a road from below.
+      [outer, -1, -outer, -1, true],
     ]
     if (divided && !open?.median.has(i)) {
       chain.push([-MEDIAN.half, 0, -MEDIAN.half, MEDIAN.height, true], [-MEDIAN.half, MEDIAN.height, MEDIAN.half, MEDIAN.height, true], [MEDIAN.half, MEDIAN.height, MEDIAN.half, 0, true])
@@ -163,6 +204,14 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
     // Where the divider stops and starts again it shows a broken end, not the inside of a shell.
     if (divided && open && open.median.has(i) !== open.median.has(j)) {
       piers.addTurned(f1.x, f1.y + MEDIAN.height / 2, f1.z, MEDIAN.half * 2, MEDIAN.height, 0.2, Math.atan2(-f1.rz, f1.rx))
+    }
+    // Where a parapet is left out for a way on or off, each of its ends is closed: a face of concrete, not the inside of a shell.
+    if (open && !fall) {
+      for (const [side, gaps] of [[-1, open.left], [1, open.right]] as Array<[number, Set<number>]>) {
+        if (gaps.has(i) === gaps.has(j) || tail) continue
+        const across = side * (half + PARAPET.width / 2)
+        piers.addTurned(f1.x + f1.rx * across, f1.y + f1.slope * across + PARAPET.height / 2 - 0.3, f1.z + f1.rz * across, PARAPET.width, PARAPET.height + 0.6, 0.3, Math.atan2(-f1.rz, f1.rx))
+      }
     }
     let u = 0
     for (const [a0, r0, a1, r1, solid] of chain) {
@@ -211,10 +260,17 @@ export function buildRoad(road: Road, terrain: Terrain, open?: Openings): RoadMe
         }
       }
     }
+    // Where a bridge comes down to the ground the space under its deck narrows to nothing. Wherever there is less of
+    // it than a car is tall, it is filled: concrete from the ground to the deck, the width of the road.
+    if (road.carriage[i] === 3 && !fall) {
+      const ground = sampleGrid(terrain, terrain.height, f1.x, f1.z)
+      const under = f1.y - d1
+      if (under - ground < 2.8 && under - ground > -1) piers.addTurned(f1.x, (under + ground - 1) / 2, f1.z, road.width + PARAPET.width * 2, under - ground + 1, road.spacing + 0.3, yaw)
+    }
     // A pier every 40 m wherever the deck is in the air, and over each pier a joint across the deck.
     if (fall && j === fall[1]) {
       // The standing deck beyond ends in a broken face; so does the low end of the slab lying on the ground.
-      const edge = frame(road, j)
+      const edge = framed(j)
       piers.addTurned(edge.x, edge.y - d1 / 2, edge.z, road.width + PARAPET.width * 2, d1, 0.5, yaw)
       piers.addTurned(f1.x, f1.y - d1 / 2, f1.z, road.width + PARAPET.width * 2, d1, 0.5, yaw)
     }
@@ -327,13 +383,15 @@ export interface LaneMeshes {
 }
 
 const RAMP = { least: 32, perMetre: 11, lift: 0.14 }
+/** How a lane's loose end is lost: over how many stations, and how far under the ground it is by the last, metres. */
+const LANE_END = { stations: 9, sink: 0.5 }
 
 /**
  * A lane — an old road or a street — as a ribbon on the ground, and where an end of it meets a
  * highway, a ramp: the ribbon leaves the ground and climbs to the highway's deck at its open edge,
  * on a solid wedge of concrete. The ramp is long enough never to be steeper than about one in eleven.
  */
-export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = []): LaneMeshes {
+export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [], loose: [boolean, boolean] = [true, true]): LaneMeshes {
   const surface = new Strip()
   const sides = new Strip()
   const hit = new Strip()
@@ -352,21 +410,27 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [])
     }
     const foot = join.end === 0 ? Math.min(lane.count - 1, Math.round((edge + RAMP.least) / lane.spacing)) : Math.max(0, lane.count - 1 - Math.round((edge + RAMP.least) / lane.spacing))
     const drop = Math.max(0, f.y - sampleGrid(terrain, terrain.height, lane.x[foot], lane.z[foot]))
-    return { end: join.end, deck: f.y + 0.03, edge, length: Math.max(RAMP.least, drop * RAMP.perMetre) }
+    // Sand lying on the highway where the lane comes onto it lies on the head of the lane too: one does not stop at the other's edge.
+    return { end: join.end, deck: f.y + 0.03, edge, length: Math.max(RAMP.least, drop * RAMP.perMetre), sand: join.road.sand[join.station] }
   })
   /** How much of the way from the ground up to a deck a station is, and which deck. */
-  const raised = (i: number): { share: number; deck: number; under: boolean } => {
-    let best = { share: 0, deck: 0, under: false }
+  const raised = (i: number): { share: number; deck: number; under: boolean; sand: number } => {
+    let best = { share: 0, deck: 0, under: false, sand: 0 }
     for (const ramp of ramps) {
       const along = (ramp.end === 0 ? i : lane.count - 1 - i) * lane.spacing
       const t = Math.min(1, Math.max(0, (along - ramp.edge) / ramp.length))
       const share = 1 - t * t * (3 - 2 * t)
       // Inside the highway's own width there is nothing to draw: the deck is the road there.
-      if (share > best.share) best = { share, deck: ramp.deck, under: along < ramp.edge - lane.spacing }
+      if (share > best.share) best = { share, deck: ramp.deck, under: along < ramp.edge - lane.spacing, sand: ramp.sand * Math.min(1, share * 1.6) }
     }
     return best
   }
-  const edge = (i: number): { left: number[]; right: number[]; share: number; under: boolean; ground: [number, number] } => {
+  // An end that meets no highway does not stop at a line: over its last stations the tarmac goes under the sand and
+  // down into the ground. 0 where the lane is whole .. 1 at such an end.
+  // `loose` says of each end whether it meets nothing at all — not a highway, not another lane, not a crossing.
+  const free = [loose[0] && !joins.some((join) => join.end === 0), loose[1] && !joins.some((join) => join.end === 1)]
+  const lost = (i: number): number => Math.max(free[0] ? 1 - i / LANE_END.stations : 0, free[1] ? 1 - (lane.count - 1 - i) / LANE_END.stations : 0, 0)
+  const edge = (i: number): { left: number[]; right: number[]; share: number; under: boolean; ground: [number, number]; sand: number } => {
     const a = Math.max(0, i - 1)
     const b = Math.min(lane.count - 1, i + 1)
     const tx = lane.x[b] - lane.x[a]
@@ -380,15 +444,54 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [])
       const x = lane.x[i] + rx * side * half
       const z = lane.z[i] + rz * side * half
       ground[k] = sampleGrid(terrain, terrain.height, x, z)
-      return [x, ground[k] + RAMP.lift + (up.deck - ground[k] - RAMP.lift) * up.share, z]
+      return [x, ground[k] + RAMP.lift - LANE_END.sink * lost(i) ** 2 + (up.deck - ground[k] - RAMP.lift) * up.share, z]
     }
-    return { left: at(-1, 0), right: at(1, 1), share: up.share, under: up.under, ground }
+    return { left: at(-1, 0), right: at(1, 1), share: up.share, under: up.under, ground, sand: Math.min(1, Math.max(lost(i) * 1.5, up.sand)) }
   }
   let from = edge(0)
   for (let i = 0; i < lane.count - 1; i++) {
     const to = edge(i + 1)
     if (!(from.under && to.under)) {
-      surface.quad(from.left, from.right, to.left, to.right, 0, lane.width, i * lane.spacing, (i + 1) * lane.spacing)
+      // Between two stations the ground may dip or rise: a ribbon laid straight from one to the next would stand in
+      // the air over a dip, at the height of a car's sills, with nothing under it. Where the ground leaves the straight
+      // line by more than a few centimetres the ribbon is laid in short lengths, three points across, each on the ground.
+      const flat = from.share <= 0.002 && to.share <= 0.002
+      let slices = 1
+      if (flat) {
+        for (const t of [0.25, 0.5, 0.75]) {
+          const x = (from.left[0] + from.right[0]) / 2 + ((to.left[0] + to.right[0]) / 2 - (from.left[0] + from.right[0]) / 2) * t
+          const z = (from.left[2] + from.right[2]) / 2 + ((to.left[2] + to.right[2]) / 2 - (from.left[2] + from.right[2]) / 2) * t
+          const straight = (from.left[1] + from.right[1]) / 2 + ((to.left[1] + to.right[1]) / 2 - (from.left[1] + from.right[1]) / 2) * t
+          const sunk = LANE_END.sink * (lost(i) + (lost(i + 1) - lost(i)) * t) ** 2
+          if (Math.abs(sampleGrid(terrain, terrain.height, x, z) + RAMP.lift - sunk - straight) > 0.05) slices = Math.max(2, Math.ceil(lane.spacing / 2.5))
+        }
+      }
+      if (slices === 1) {
+        surface.quad(from.left, from.right, to.left, to.right, 0, lane.width, i * lane.spacing, (i + 1) * lane.spacing)
+        surface.tint([0, from.sand, 0], [0, to.sand, 0])
+      } else {
+        const row = (t: number): number[][] => {
+          const sunk = LANE_END.sink * (lost(i) + (lost(i + 1) - lost(i)) * t) ** 2
+          return [0, 0.5, 1].map((a) => {
+            const x = from.left[0] + (to.left[0] - from.left[0]) * t + (from.right[0] + (to.right[0] - from.right[0]) * t - from.left[0] - (to.left[0] - from.left[0]) * t) * a
+            const z = from.left[2] + (to.left[2] - from.left[2]) * t + (from.right[2] + (to.right[2] - from.right[2]) * t - from.left[2] - (to.left[2] - from.left[2]) * t) * a
+            return [x, sampleGrid(terrain, terrain.height, x, z) + RAMP.lift - sunk, z]
+          })
+        }
+        let near = row(0)
+        for (let k = 0; k < slices; k++) {
+          const t0 = k / slices
+          const t1 = (k + 1) / slices
+          const far = row(t1)
+          const sand0 = from.sand + (to.sand - from.sand) * t0
+          const sand1 = from.sand + (to.sand - from.sand) * t1
+          for (const a of [0, 1]) {
+            surface.quad(near[a], near[a + 1], far[a], far[a + 1], (a * lane.width) / 2, ((a + 1) * lane.width) / 2, (i + t0) * lane.spacing, (i + t1) * lane.spacing)
+            surface.tint([0, sand0, 0], [0, sand1, 0])
+          }
+          near = far
+        }
+      }
       if (from.share > 0.002 || to.share > 0.002) {
         hit.quad(from.left, from.right, to.left, to.right, 0, 0, 0, 0)
         // Each side of the wedge, from the ribbon's edge down into the ground.

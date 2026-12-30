@@ -294,6 +294,10 @@ export function buildMega(mega: Mega, seed: number, index: number, sink: MegaSin
         const floors = Math.min(MEGA.deckEvery - 1, full - f)
         const y0 = mega.base + 1.2 + f * s
         sink.box(skin, bay.x, y0 + (floors * s) / 2, bay.z, bay.length + 0.02, floors * s, bay.depth, yaw)
+        // Each bay's wall starts its windows afresh, and bays are as long as the figure needs, not a whole number of
+        // windows: so at every end of every bay a cross-wall of concrete stands through it, a little proud of both
+        // faces, and it is the wall that ends the row of windows, not the middle of one.
+        for (const end of [-1, 1]) sink.box('cast', bay.x + bay.ax * end * (bay.length / 2 - 0.5), y0 + (floors * s) / 2, bay.z + bay.az * end * (bay.length / 2 - 0.5), 1.1, floors * s, bay.depth + 0.6, yaw)
         const deckY = y0 + floors * s
         if (f + MEGA.deckEvery >= full) continue
         // The street in the air: a slab out of both faces, a parapet on each edge, a dark storey behind.

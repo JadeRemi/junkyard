@@ -464,7 +464,10 @@ function sprawl(out: Building, b: Block, rng: Random): void {
   for (let z = b.z0 + 1; z < b.z1 - 4; z += between(rng, 4, 9)) {
     if (rng() < 0.45) continue
     const deep = between(rng, 2, 3.6)
-    out.ribbed.add(b.x0 - deep, b.y0, z, b.x0, b.y0 + between(rng, 2.3, 3), z + between(rng, 2.6, 4.4))
+    const tall = between(rng, 2.3, 3)
+    const long = between(rng, 2.6, 4.4)
+    out.ribbed.add(b.x0 - deep, b.y0, z, b.x0, b.y0 + tall, z + long)
+    if (b.y0 < REACH) out.footings.push({ x0: b.x0 - deep, x1: b.x0, z0: z, z1: z + long, y0: b.y0, y1: b.y0 + tall })
   }
 }
 
@@ -765,9 +768,78 @@ function stack(out: Building, lot: Lot, rng: Random, ruin: number, fate: Fate): 
 export function plain(lot: Lot, structure: Skin, rng: Random, ruin: number): Building {
   const out = empty()
   const b: Block = { x0: snap(lot.x0), x1: snap(lot.x1), y0: 0, y1: snap(lot.height), z0: snap(lot.z0), z1: snap(lot.z1) }
-  const d: Dress = { windows: ALL, structure, recess: 0.6, pier: MODULE * 0.5, finWidth: 0, finProud: 0, bandEvery: 2, bandHeight: 0.85, bandProud: 0.3 }
-  shaft(out, b, d, rng, ruin)
+  // What makes it a building and not a box is drawn by chance from a stream of its own, so the street is laid out the same.
+  const fine = leafStream(b, 7)
+  const fins = fine() < 0.65
+  const d: Dress = { windows: ALL, structure, recess: 0.6, pier: MODULE * 0.5, finWidth: fins ? 0.34 : 0, finProud: fins ? between(fine, 0.15, 0.45) : 0, bandEvery: 2, bandHeight: 0.85, bandProud: 0.3 }
+  // The floors a driver looks at have a slab edge at every one of them: each window bay is a recess in a grid of
+  // concrete. Higher up, where that is a few pixels, every second floor.
+  const low = MODULE * 10
+  if (b.y1 - low > MODULE * 3) {
+    dress(out, { ...b, y1: low }, { ...d, bandEvery: 1 })
+    shaft(out, { ...b, y0: low }, d, rng, ruin)
+  } else shaft(out, b, { ...d, bandEvery: 1 }, rng, ruin)
+  furnish(out, b, fine)
   return out
+}
+
+/**
+ * What people hung on a block of flats and what it was given at the street: a canopy on columns along
+ * its front, balconies — a strip to a floor, or one to a flat here and there — with their parapets,
+ * air-conditioners under the windows, pipes down its ends. The street is toward −x.
+ */
+function furnish(out: Building, b: Block, rng: Random): void {
+  const d = b.z1 - b.z0
+  const w = b.x1 - b.x0
+  const floors = Math.round((b.y1 - b.y0) / MODULE)
+  if (rng() < 0.7 && d > MODULE * 3) {
+    const y = MODULE * 1.12
+    out.cast.add(b.x0 - 1.9, y, b.z0 + 0.4, b.x0, y + 0.3, b.z1 - 0.4)
+    for (let z = b.z0 + MODULE; z < b.z1 - 0.6; z += MODULE * 2) {
+      out.cast.add(b.x0 - 1.75, b.y0, z - 0.2, b.x0 - 1.35, y, z + 0.2)
+      out.footings.push({ x0: b.x0 - 1.75, x1: b.x0 - 1.35, z0: z - 0.2, z1: z + 0.2, y0: b.y0, y1: y })
+    }
+  }
+  const top = Math.min(floors - 1, 16)
+  const style = rng()
+  const rail = pick(rng, ['panel', 'ribbed', 'cast'] as Skin[])
+  const deep = between(rng, 1.1, 1.6)
+  if (style < 0.4) {
+    for (let f = 2; f <= top; f++) {
+      const y = f * MODULE
+      for (const side of [-1, 1]) {
+        const x = side < 0 ? b.x0 : b.x1
+        out.cast.add(Math.min(x, x + side * deep), y - 0.16, b.z0 + 1.6, Math.max(x, x + side * deep), y, b.z1 - 1.6)
+        out[rail].add(Math.min(x + side * (deep - 0.1), x + side * deep), y, b.z0 + 1.6, Math.max(x + side * (deep - 0.1), x + side * deep), y + 1.05, b.z1 - 1.6)
+      }
+    }
+  } else if (style < 0.78) {
+    const bays = Math.floor(d / MODULE)
+    const count = Math.min(44, Math.round(bays * top * between(rng, 0.2, 0.45)))
+    for (let n = 0; n < count; n++) {
+      const z = b.z0 + MODULE * Math.floor(rng() * bays)
+      const y = MODULE * (2 + Math.floor(rng() * Math.max(1, top - 1)))
+      const side = rng() < 0.7 ? -1 : 1
+      const x = side < 0 ? b.x0 : b.x1
+      out.cast.add(Math.min(x, x + side * deep), y - 0.16, z + 0.3, Math.max(x, x + side * deep), y, z + MODULE - 0.3)
+      out[rail].add(Math.min(x + side * (deep - 0.1), x + side * deep), y, z + 0.3, Math.max(x + side * (deep - 0.1), x + side * deep), y + 1.05, z + MODULE - 0.3)
+    }
+  }
+  // An air-conditioner under a window here and there, on any face, no higher than anyone would carry one.
+  const units = 6 + Math.floor(rng() * 14)
+  for (let n = 0; n < units; n++) {
+    const y = MODULE * (1 + Math.floor(rng() * Math.max(1, Math.min(floors - 1, 12)))) + 0.25
+    const face = Math.floor(rng() * 4)
+    const along = MODULE * (Math.floor(rng() * Math.floor((face < 2 ? d : w) / MODULE)) + 0.5) + between(rng, -0.5, 0.5)
+    if (face === 0) out.ribbed.add(b.x1, y, b.z0 + along - 0.45, b.x1 + 0.45, y + 0.55, b.z0 + along + 0.45)
+    else if (face === 1) out.ribbed.add(b.x0 - 0.45, y, b.z0 + along - 0.45, b.x0, y + 0.55, b.z0 + along + 0.45)
+    else if (face === 2) out.ribbed.add(b.x0 + along - 0.45, y, b.z1, b.x0 + along + 0.45, y + 0.55, b.z1 + 0.45)
+    else out.ribbed.add(b.x0 + along - 0.45, y, b.z0 - 0.45, b.x0 + along + 0.45, y + 0.55, b.z0)
+  }
+  // A drain down each end.
+  const tall = Math.min(b.y1, 48)
+  out.ribbed.add(b.x0 + MODULE * 0.5, b.y0, b.z0 - 0.2, b.x0 + MODULE * 0.5 + 0.16, tall, b.z0)
+  out.ribbed.add(b.x1 - MODULE * 0.5 - 0.16, b.y0, b.z1, b.x1 - MODULE * 0.5, tall, b.z1 + 0.2)
 }
 
 /**

@@ -9,6 +9,8 @@ import { buildStreets, findExits } from './streets'
 import { buildTracks } from './tracks'
 import { cragGate, lowerForCrags } from '../volume/crag'
 import { clearGrid } from './scatter'
+import { placeContainers } from './containers'
+import { carveWater, findWater, ford, WATER, waterNear } from './water'
 import { RULES, SITE_TYPES, type Road, type Pothole, type Site, type Terrain, type WorldData } from './types'
 
 const CELL = 500
@@ -27,9 +29,11 @@ function placeSites(seed: number, roads: Road[], inCity: (x: number, z: number) 
       low = Math.min(low, h)
       high = Math.max(high, h)
     }
-    return high - low < radius * 0.22
+    // Not in water, nor on its bank.
+    return high - low < radius * 0.22 && waterNear(terrain, x, z, radius + 50) <= WATER.dry
   }
   const rng = stream(seed, 'sites')
+  const rare = stream(seed, 'depots')
   const half = RULES.size / 2
   const grid = 64
   const taken = new Uint8Array(grid * grid)
@@ -53,8 +57,11 @@ function placeSites(seed: number, roads: Road[], inCity: (x: number, z: number) 
       const px = x + (0.2 + rng() * 0.6) * CELL
       const pz = z + (0.2 + rng() * 0.6) * CELL
       const keep = rng() < 0.55
-      const type = SITE_TYPES[Math.floor(rng() * SITE_TYPES.length)]
-      const radius = 35 + rng() * 55
+      const picked = SITE_TYPES[Math.floor(rng() * SITE_TYPES.length)]
+      // Container yards are the rarer kind: most of what would be one is a casting yard.
+      const type = picked === 'depot' && rare() < 0.55 ? 'yard' : picked
+      // A container yard needs room for its rows.
+      const radius = type === 'depot' ? 62 + rng() * 34 : 35 + rng() * 55
       if (!keep || inCity(px, pz) > 0.05 || !stands(px, pz, radius)) continue
       const gx = Math.floor((px + half) / cell)
       const gz = Math.floor((pz + half) / cell)
@@ -78,14 +85,20 @@ export function generateWorld(seed: number): WorldData {
     terrain,
     [lines.loop, ...lines.secondaries].map((line) => line.map(([x, z]) => ({ x, z }))),
   )
+  // Water before roads: a river has cut its bed, and the highways are laid across the land as it then is.
+  const water = findWater(seed, terrain, [lines.loop, ...lines.secondaries], blobs)
+  carveWater(terrain, water)
   const { roads, crossings } = buildRoads(seed, lines, terrain)
   // Slip roads between the highways where they cross: roads in their own right from here on.
   const slips = buildRamps(roads, crossings, terrain)
   roads.push(...slips.ramps)
   stampRoads(terrain, roads)
+  // Where a road's earthworks ran down into a bed, the water has it back.
+  carveWater(terrain, water)
   const sites = placeSites(seed, roads, (x, z) => cityAt(blobs, x, z), terrain)
   levelSites(terrain, sites)
   const tracks = buildTracks(seed, terrain, roads, sites)
+  ford(terrain, tracks)
   const streets = buildStreets(seed, terrain, roads)
   const exits = [
     ...slips.exits,
@@ -159,6 +172,7 @@ export function generateWorld(seed: number): WorldData {
       since += 10
       let high = true
       for (let k = -10; k <= 20; k++) if (road.carriage[i + k] !== 3) high = false
+      for (let k = -14; k <= 24; k++) if (waterNear(terrain, road.x[i + k], road.z[i + k], 30) > WATER.dry) high = false
       if (!high || since < 260 || busy(i) || busy(i + 10) || rng() > 0.5) continue
       ;(road.fallen ??= []).push([i, i + 10])
       since = 0
@@ -166,7 +180,9 @@ export function generateWorld(seed: number): WorldData {
   })
   const obstacles = placeObstacles(seed, roads)
   // Last, when everything built has its ground: the faces become solid rock, and the ground under them is taken down to lie beneath it.
-  terrain.gate = cragGate(terrain, clearGrid({ size: RULES.size, roads, tracks, streets, sites }))
+  const clear = clearGrid({ size: RULES.size, roads, tracks, streets, sites, terrain })
+  const containers = placeContainers({ seed, size: RULES.size, terrain, sites, roads, tracks }, clear, clearGrid({ size: RULES.size, roads, tracks, streets, sites: [] }), exits)
+  terrain.gate = cragGate(terrain, clear)
   terrain.crag = lowerForCrags(terrain, terrain.gate)
-  return { seed, size: RULES.size, terrain, roads, crossings, sites, tracks, districts, streets, exits, potholes, obstacles }
+  return { seed, size: RULES.size, terrain, roads, crossings, sites, tracks, districts, streets, exits, potholes, obstacles, water, containers }
 }

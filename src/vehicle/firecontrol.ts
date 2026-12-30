@@ -4,6 +4,15 @@ export const FIRE = {
   /** Rounds the belt holds, and how many a find's ammunition box adds. */
   belt: 240,
   refill: 80,
+  /** Rounds in the box on the gun, and the seconds the mount takes to change an empty one for a full one by itself. */
+  box: 60,
+  reload: 2.4,
+  /** The gun fires by itself: it holds its fire when the barrel is this hot, and takes it up again when cooled to this. */
+  holdAt: 0.8,
+  resumeAt: 0.45,
+  /** It opens fire only when laid within this of where it means to hit, radians, and on nothing further than this, metres. */
+  onTarget: 0.035,
+  engage: 330,
   /** How much one round heats the barrel, of 1; how fast it cools a second; and where a barrel shut down for heat is let fire again. */
   heat: 0.04,
   cool: 0.2,
@@ -17,30 +26,48 @@ export const FIRE = {
  * What limits the gun: the belt and the barrel. Every round is one fewer on the belt and a little
  * more heat in the barrel; the barrel cools whenever it is not firing; a barrel that reaches its
  * limit shuts the gun down until it has cooled most of the way — so long bursts are paid for and
- * short ones are free.
+ * short ones are free. The gun is fed from a box; an empty box is changed for a full one off the belt
+ * without anyone asking, which takes a moment in which nothing can be fired.
  */
 export class Magazine {
+  /** Every round on board, those in the box included. */
   rounds = FIRE.belt
+  /** Rounds in the box on the gun now. */
+  loaded = FIRE.box
+  /** Seconds left of changing the box; 0 when it is not being changed. */
+  changing = 0
   /** 0 cold .. 1 at its limit. */
   heat = 0
   /** Shut down for heat: no fire until the barrel has cooled to `FIRE.resume`. */
   overheated = false
 
   get ready(): boolean {
-    return this.rounds > 0 && !this.overheated
+    return this.loaded > 0 && !this.overheated
+  }
+
+  /** How far through changing the box it is, 0..1; 0 when it is not. */
+  get reloading(): number {
+    return this.changing > 0 ? 1 - this.changing / FIRE.reload : 0
   }
 
   /** Takes up to `wanted` rounds off the belt and heats the barrel for them; returns how many may leave. */
   fire(wanted: number): number {
     if (!this.ready) return 0
-    const shots = Math.min(wanted, this.rounds, Math.ceil((1 - this.heat) / FIRE.heat))
+    const shots = Math.min(wanted, this.loaded, Math.ceil((1 - this.heat) / FIRE.heat))
     this.rounds -= shots
+    this.loaded -= shots
+    if (this.loaded === 0 && this.rounds > 0) this.changing = FIRE.reload
     this.heat = Math.min(1, this.heat + shots * FIRE.heat)
     if (this.heat >= 1) this.overheated = true
     return shots
   }
 
+  /** Time passing: the barrel cools, and a box being changed gets nearer to changed. */
   cool(dt: number): void {
+    if (this.changing > 0) {
+      this.changing = Math.max(0, this.changing - dt)
+      if (this.changing === 0) this.loaded = Math.min(FIRE.box, this.rounds)
+    }
     this.heat = Math.max(0, this.heat - FIRE.cool * dt)
     if (this.overheated && this.heat <= FIRE.resume) this.overheated = false
   }
@@ -49,6 +76,8 @@ export class Magazine {
   load(rounds: number): number {
     const added = Math.min(rounds, FIRE.belt - this.rounds)
     this.rounds += added
+    // With nothing in the box and nothing being changed, the new rounds are what it is waiting for.
+    if (added > 0 && this.loaded === 0 && this.changing === 0) this.changing = FIRE.reload
     return added
   }
 }

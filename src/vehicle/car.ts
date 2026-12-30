@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat'
 import type { Controls } from '../core/input'
+import { buoyancy, faceDrag, Intake, WADE, wetGrip, wheelDrag } from './wading'
 import { AIR_DENSITY, bestGear, CAR_BODY, CAR_DRIVELINE, engineTorque, GRAVITY, rpmAt, type BodySpec, type DrivelineSpec } from './engine'
 import { relax, ROAD_TYRE, slipAngle, slipRatio, tyreForce, type Surface, type TyreSpec } from './tyre'
 
@@ -158,7 +159,7 @@ export class Car {
   readonly wheels: Wheel[]
   readonly telemetry: Telemetry = { speed: 0, rpm: 0, gear: 1, absActive: false, tractionActive: false, boost: 1, burning: false }
   /** What is bolted on that changes how it drives. */
-  readonly fitted = { chains: false, boost: false }
+  readonly fitted = { chains: false, boost: false, snorkel: false }
   /** Whether the driver is asking for the jet at this moment. */
   burn = false
   private tank = 1
@@ -171,6 +172,13 @@ export class Car {
   surfaceOf: (collider: number) => Surface | null = () => null
   /** How far below the surface the ground really is at a point, metres: a pothole. The level says; none by default. */
   dipAt: (x: number, z: number) => number = () => 0
+  /** The water over a point, if any: the height of its surface and the way it is running, m/s. The level says; none by default. */
+  waterAt: (x: number, z: number) => { level: number; vx: number; vz: number } | null = () => null
+  /** In water: how deep the deepest wheel stands, how much of the hull is under (0..1), whether the engine has drowned. */
+  readonly wading = { depth: 0, afloat: 0, stalled: false }
+  private readonly intake = new Intake()
+  /** How much of the hull has filled with water, 0..1: it comes in while the car is afloat and runs out when it is not. */
+  private flooded = 0
 
   private steer = 0
   private settled = false
@@ -257,6 +265,16 @@ export class Car {
     else if (this.gear < 0 && speed > -0.6 && asked.throttle > 0.1) this.gear = 1
     const reversing = this.gear < 0
     let throttle = reversing ? asked.brake : asked.throttle
+    // Water. One reading for the whole car: its surface is as good as level across a car's length.
+    const water = this.waterAt(at.x, at.z)
+    const [hx, hy, hz] = s.hull
+    const floor = add(at, mul(up, s.hullRise - hy))
+    const breathes = this.intake.update(water !== null && floor.y + (WADE.intake + (this.fitted.snorkel ? WADE.snorkel : 0)) * up.y < water.level, dt)
+    if (!breathes) throttle = 0
+    this.wading.stalled = !breathes
+    this.wading.depth = 0
+    this.wading.afloat = 0
+    let waterForce = 0
     const pedal = reversing ? asked.throttle : asked.brake
 
     // Steering. A key is all or nothing, so full input must mean "as much as the tyres can use", not
@@ -316,7 +334,11 @@ export class Car {
     // Below idle the clutch is slipping: it can pass the engine's push but not its drag.
     const coupled = Math.abs(drivenSpin * ratio) * RPM >= d.engine.idle
     const turning = this.shifting > 0 ? engineTorque(d.engine, rpm, 0) * 0.3 : engineTorque(d.engine, rpm, throttle)
-    const crank = coupled ? turning : Math.max(0, turning)
+    // The engine's drag works against whichever way it is being turned. Rolling backwards in a forward gear it is
+    // being turned backwards: its drag must slow that, not add to it — taken the other way round it drove a car that
+    // had slid down a hill faster and faster backwards across the flat with nobody touching anything.
+    const backwards = drivenSpin * ratio < 0
+    const crank = coupled ? (turning < 0 && backwards ? -turning : turning) : Math.max(0, turning)
     const shaftTorque = crank * ratio * (crank > 0 ? d.efficiency : 1)
     // All four wheels are driven. Each axle gets its share, and with traction control on, no more
     // than its tyres can pass on — their grip times the load on them. Torque beyond that would only
@@ -447,7 +469,20 @@ export class Car {
       let fy = 0
       const under = this.surfaceOf(w.ground) ?? this.surface
       // What the tyre has under it, as it grips it: with chains on, that is not the surface's own figure.
-      const surface = this.fitted.chains ? { ...under, grip: this.bite(under) } : under
+      const dry = this.fitted.chains ? { ...under, grip: this.bite(under) } : under
+      const deep = water ? water.level - contact.y : 0
+      const surface = deep > 0 ? { ...dry, grip: dry.grip * wetGrip(deep) } : dry
+      if (deep > 0 && water) {
+        this.wading.depth = Math.max(this.wading.depth, deep)
+        // The water stands against the wheel: a force on the square of its speed through it.
+        const through = { x: hub.x - water.vx, y: 0, z: hub.z - water.vz }
+        const pace = Math.hypot(through.x, through.z)
+        if (pace > 0.05) {
+          const push = Math.min(wheelDrag(deep, radius, pace), (s.body.mass * WADE.hardest) / 6)
+          waterForce += push
+          body.addForceAtPoint(mul(through, -push / pace), add(contact, mul(n, Math.min(deep, radius) * 0.5)), true)
+        }
+      }
       const rolling = surface.rollingResistance * w.load * radius
       for (let k = 0; k < SUBSTEPS; k++) {
         w.kappa = relax(w.kappa, slipRatio(w.spin * radius, along), along, s.tyre.relaxationLong, h)
@@ -507,6 +542,56 @@ export class Car {
     }
     this.telemetry.burning = lit
     this.telemetry.boost = this.tank
+
+    // The hull in water: lifted by what it displaces, slowed by what it must push aside, carried by the stream.
+    if (water && water.level > floor.y - Math.abs(up.x) * hx - Math.abs(up.z) * hz - 0.4) {
+      const columns = 9
+      const footprint = (2 * hx * 2 * hz) / columns
+      let wetted = 0
+      let cx = 0
+      let cy = 0
+      let cz = 0
+      for (let a = -1; a <= 1; a++) {
+        for (let b = -1; b <= 1; b++) {
+          const foot = add(add(floor, mul(right, a * hx * 0.67)), mul(forward, b * hz * 0.67))
+          const under = Math.min(2 * hy, (water.level - foot.y) / Math.max(0.3, up.y))
+          if (under <= 0) continue
+          const lift = buoyancy(footprint, under) * (1 - WADE.sinks * this.flooded)
+          const point = add(foot, mul(up, under / 2))
+          const moving = add(lin, cross(ang, sub(point, at)))
+          // What rises through water is held back by it, harder than what moves along.
+          const heave = faceDrag(WADE.hullDrag[2], footprint, moving.y) + -moving.y * footprint * under * 900
+          body.addForceAtPoint({ x: 0, y: lift + heave, z: 0 }, point, true)
+          wetted += under
+          cx += point.x * under
+          cy += point.y * under
+          cz += point.z * under
+        }
+      }
+      if (wetted > 0) {
+        const mean = wetted / columns
+        this.wading.afloat = mean / (2 * hy)
+        const centre = { x: cx / wetted, y: cy / wetted, z: cz / wetted }
+        const through = { x: lin.x - water.vx, y: 0, z: lin.z - water.vz }
+        const ahead = dot(through, forward)
+        const aside = dot(through, right)
+        let fa = faceDrag(WADE.hullDrag[0], 2 * hx * mean, ahead)
+        let fs = faceDrag(WADE.hullDrag[1], 2 * hz * mean, aside)
+        const most = Math.max(0, s.body.mass * WADE.hardest - waterForce)
+        const total = Math.hypot(fa, fs)
+        if (total > most) {
+          fa *= most / total
+          fs *= most / total
+        }
+        body.addForceAtPoint(add(mul(forward, fa), mul(right, fs)), centre, true)
+        // Water takes the spin out of anything turning in it.
+        const [pitchI, yawI, rollI] = s.inertia
+        const hold = this.wading.afloat * 2.2
+        body.addTorque({ x: -ang.x * pitchI * hold, y: -ang.y * yawI * hold, z: -ang.z * rollI * hold }, true)
+      }
+    }
+
+    this.flooded = clamp(this.flooded + (this.wading.afloat > 0.05 ? (dt * this.wading.afloat) / WADE.fills : -dt / WADE.drains), 0, 1)
 
     // Air: drag against the motion, and the body pressed down as speed rises.
     const fast = Math.hypot(lin.x, lin.y, lin.z)

@@ -6,6 +6,8 @@ export interface MeshArrays {
   indices: Uint32Array
   /** Per-vertex data some materials read; what the three numbers mean is up to the mesh. */
   colors?: Float32Array
+  /** For the ground: how wet each point is, from the water beside or over it. */
+  shores?: Float32Array
 }
 
 /** Several meshes' data as one mesh. Per-vertex extras are kept only if every part has them. */
@@ -17,9 +19,12 @@ export function joinArrays(parts: MeshArrays[]): MeshArrays {
     uvs: new Float32Array(vertices * 2),
     indices: new Uint32Array(parts.reduce((n, p) => n + p.indices.length, 0)),
   }
+  const coloured = parts.length > 0 && parts.every((p) => p.colors !== undefined)
+  if (coloured) joined.colors = new Float32Array(vertices * 3)
   let v = 0
   let k = 0
   for (const p of parts) {
+    if (coloured) joined.colors!.set(p.colors!, v * 3)
     joined.positions.set(p.positions, v * 3)
     joined.normals.set(p.normals, v * 3)
     joined.uvs.set(p.uvs, v * 2)

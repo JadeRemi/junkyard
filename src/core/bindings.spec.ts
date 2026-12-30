@@ -25,12 +25,12 @@ it('starts on the default keys, one for every action and no key twice', () => {
 
 it('swaps two actions when one is given the other one\'s key', () => {
   const b = new Bindings()
-  expect(b.set('fire', 'KeyG')).toBe(true)
-  expect(b.get('fire')).toBe('KeyG')
+  expect(b.set('leap', 'KeyG')).toBe(true)
+  expect(b.get('leap')).toBe('KeyG')
   expect(b.actionFor('KeyF')).toBeNull()
   expect(b.set('turret', 'KeyG')).toBe(true)
   expect(b.get('turret')).toBe('KeyG')
-  expect(b.get('fire')).toBe('KeyT')
+  expect(b.get('leap')).toBe('KeyT')
   expect(unique(b)).toBe(true)
 })
 
@@ -58,15 +58,15 @@ it('keeps what was chosen, tells who listens, and goes back to the defaults when
 it('survives a kept record that is broken, partial, clashing or asks for a reserved key', () => {
   expect(unique(new Bindings(store('not json')))).toBe(true)
   expect(new Bindings(store('[1,2]')).get('throttle')).toBe('KeyW')
-  const partial = new Bindings(store(JSON.stringify({ fire: 'KeyG', map: 'Escape', view: 7 })))
-  expect(partial.get('fire')).toBe('KeyG')
+  const partial = new Bindings(store(JSON.stringify({ leap: 'KeyG', map: 'Escape', view: 7 })))
+  expect(partial.get('leap')).toBe('KeyG')
   expect(partial.get('map')).toBe('KeyM')
   expect(partial.get('view')).toBe('KeyC')
-  // Kept: fire on W. Throttle's default is W too; the kept choice stands and nothing is left sharing a key.
-  const clash = new Bindings(store(JSON.stringify({ fire: 'KeyW' })))
-  expect(clash.get('fire')).toBe('KeyW')
+  // Kept: leap on W. Throttle's default is W too; the kept choice stands and nothing is left sharing a key.
+  const clash = new Bindings(store(JSON.stringify({ leap: 'KeyW' })))
+  expect(clash.get('leap')).toBe('KeyW')
   expect(unique(clash)).toBe(true)
-  const twice = new Bindings(store(JSON.stringify({ fire: 'KeyG', turret: 'KeyG' })))
+  const twice = new Bindings(store(JSON.stringify({ leap: 'KeyG', turret: 'KeyG' })))
   expect(unique(twice)).toBe(true)
 })
 

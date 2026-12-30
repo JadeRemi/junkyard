@@ -5,6 +5,8 @@ import { worn } from '../vehicle/paint'
 import type { Find } from './salvage'
 
 const UP = new Vector3(0, 1, 0)
+/** Places kept for what drones leave where they fall: the same case, smaller. */
+const SPARE = 48
 
 /**
  * What a find looks like where it lies: a strapped case on skids with a marker mast whose lamp
@@ -17,8 +19,11 @@ export class SalvageRig {
   private readonly slot = new Map<number, number>()
   private readonly lamp: ReturnType<typeof worn>
   private clock = 0
+  private first = 0
+  private dropped = 0
 
   constructor(finds: readonly Find[], grime: MaterialSet, ground: (x: number, z: number) => number) {
+    this.first = finds.length
     const shell = worn(0x2b3136, grime, 0.6, 0.4, 0.7)
     const dark = worn(0x131517, grime, 0.75, 0.2, 0.8)
     const strap = worn(0xd9a441, grime, 0.5, 0.3, 0.6)
@@ -49,8 +54,11 @@ export class SalvageRig {
     const size = new Vector3(1, 1, 1)
     for (const piece of one.children as Mesh[]) {
       piece.updateMatrix()
-      const set = new InstancedMesh(piece.geometry.clone().applyMatrix4(piece.matrix), piece.material, Math.max(1, finds.length))
-      set.count = finds.length
+      const set = new InstancedMesh(piece.geometry.clone().applyMatrix4(piece.matrix), piece.material, finds.length + SPARE)
+      set.count = finds.length + SPARE
+      // Some of them are put down later, anywhere on the map: there is no one place to test against the view.
+      set.frustumCulled = false
+      for (let k = 0; k < SPARE; k++) set.setMatrixAt(finds.length + k, matrix.makeScale(0, 0, 0))
       set.castShadow = piece.material !== this.lamp
       set.receiveShadow = true
       finds.forEach((find, k) => {
@@ -58,9 +66,20 @@ export class SalvageRig {
         set.setMatrixAt(k, matrix.compose(at.set(find.x, ground(find.x, find.z), find.z), turn.setFromAxisAngle(UP, find.id * 2.399), size))
       })
       set.instanceMatrix.needsUpdate = true
-      set.computeBoundingSphere()
       this.sets.push(set)
       this.group.add(set)
+    }
+  }
+
+  /** Puts a smaller case down at a place, under a number of its own, for what a wreck left. */
+  drop(id: number, x: number, y: number, z: number): void {
+    const k = this.first + (this.dropped++ % SPARE)
+    for (const [held, slot] of this.slot) if (slot === k) this.slot.delete(held)
+    this.slot.set(id, k)
+    const matrix = new Matrix4().compose(new Vector3(x, y, z), new Quaternion().setFromAxisAngle(UP, id * 1.7), new Vector3(0.55, 0.55, 0.55))
+    for (const set of this.sets) {
+      set.setMatrixAt(k, matrix)
+      set.instanceMatrix.needsUpdate = true
     }
   }
 

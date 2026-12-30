@@ -1,5 +1,7 @@
 import type { District } from './districts'
+import type { Container } from './containers'
 import type { Obstacle } from './obstacles'
+import type { Water } from './water'
 
 /** How a stretch of road is carried: on the ground, on fill, in a cut, or in the air. */
 export type Carriage = 'grade' | 'embankment' | 'cutting' | 'viaduct'
@@ -39,8 +41,8 @@ export interface Road {
 
 export const CARRIAGES: Carriage[] = ['grade', 'embankment', 'cutting', 'viaduct']
 
-export type SiteType = 'ruin' | 'camp' | 'scrap' | 'yard' | 'works' | 'wreck'
-export const SITE_TYPES: SiteType[] = ['ruin', 'camp', 'scrap', 'yard', 'works', 'wreck']
+export type SiteType = 'ruin' | 'camp' | 'scrap' | 'yard' | 'works' | 'wreck' | 'depot'
+export const SITE_TYPES: SiteType[] = ['ruin', 'camp', 'scrap', 'yard', 'works', 'wreck', 'depot']
 
 /** A place in the wastes worth driving to. */
 export interface Site {
@@ -74,6 +76,8 @@ export interface Terrain {
   /** Where rock stands as a face, 0..1, and how far the ground under it was lowered, metres: see `world/volume/crag.ts`. */
   gate?: Float32Array
   crag?: Float32Array
+  /** Height of the water's surface over each sample, and a little way under its banks; far below the ground where there is none. */
+  water?: Float32Array
 }
 
 /** An old two-lane road out to a site: a line of points an even step apart, lying on the ground. */
@@ -106,6 +110,10 @@ export interface WorldData {
   /** Holes in the road surface: where, how wide, how deep, metres. */
   potholes: Pothole[]
   obstacles: Obstacle[]
+  /** Shipping containers, wherever they lie. */
+  containers: Container[]
+  /** Rivers and the lakes they end in. */
+  water: Water
 }
 
 /** A hole worn through the surface of a road. */

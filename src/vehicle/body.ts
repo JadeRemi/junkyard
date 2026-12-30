@@ -7,6 +7,7 @@ import {
   LatheGeometry,
   Mesh,
   MeshStandardNodeMaterial,
+  BackSide,
   TorusGeometry,
   Vector2,
   type Material,
@@ -98,7 +99,7 @@ type Shape = Hull
  * the deck is crowned. `stations` is how many slices it is cut into along its length: sixty close
  * to, a dozen for the car seen from far off, which is the same shape more coarsely made.
  */
-function shell(shape: Shape, axles: number[], stations = 60): BufferGeometry {
+function shell(shape: Shape, axles: number[], stations = 60, tub?: { inner: number; y: number; radius: number }): BufferGeometry {
   const sections: Array<{ z: number; ring: Ring }> = []
   for (let s = 0; s <= stations; s++) {
     const t = s / stations
@@ -135,6 +136,16 @@ function shell(shape: Shape, axles: number[], stations = 60): BufferGeometry {
       [w * 0.5, belt + crown * 0.7],
       [0, belt + crown],
     ]
+    // Where a wheel is, the flank is drawn in behind it up to an arch over the axle: the tyre runs in an opening in
+    // the body, not through the body's side.
+    if (tub) {
+      for (const axle of axles) {
+        const reach = tub.radius * tub.radius - (z - axle) * (z - axle)
+        if (reach <= 0) continue
+        const top = tub.y + Math.sqrt(reach)
+        for (const p of half) if (p[1] < top && p[0] > tub.inner) p[0] = tub.inner
+      }
+    }
     sections.push({ z, ring: mirrored(half) })
   }
   return loft(sections)
@@ -339,18 +350,23 @@ function rim(radius: number, width: number, metal: Material, dark: Material, sid
   return group
 }
 
-/** An arch over a wheel: a band of short blocks following the top of the tyre, standing proud of the flank. */
+/**
+ * Room left over a tyre at rest, metres. The suspension has 8 cm to its bump stop and goes a little past it on a
+ * hard landing: with less room than that the tyre came up through the arch on every bump.
+ */
+export const WELL = 0.105
+
+/**
+ * An arch over a wheel: one rolled lip following the top of the tyre from just above the sill on one side to
+ * just above it on the other, pressed out of the flank and painted with it — part of the body, not a part on it.
+ */
 function arch(radius: number, material: Material): Group {
   const group = new Group()
-  const r = radius + 0.07
-  const pieces = 11
-  for (let i = 0; i < pieces; i++) {
-    const a = Math.PI * (0.06 + (i / (pieces - 1)) * 0.88)
-    const block = new Mesh(new BoxGeometry(0.09, 0.07, (Math.PI * r * 0.88) / (pieces - 1) + 0.02), material)
-    block.position.set(0, Math.sin(a) * r, Math.cos(a) * r)
-    block.rotation.x = -(a - Math.PI / 2)
-    group.add(block)
-  }
+  const r = radius + WELL + 0.015
+  const lip = new TorusGeometry(r, 0.02, 8, 32, Math.PI)
+  // The torus lies in the plane across the car; turned, it stands along it, open downward.
+  lip.rotateY(Math.PI / 2)
+  group.add(new Mesh(wearable(lip), material))
   return group
 }
 
@@ -402,7 +418,8 @@ export function buildBody(spec: CarSpec, grime: MaterialSet, tyreRubber?: Materi
   // Every finish carries its years: dust on what faces the sky, road film low down, chips and scratches.
   const axles = [-spec.front.ahead, -spec.rear.ahead]
   const paint = carPaint(0x7b8a88, grime, shape.floor, shape.belt, axles, -shape.length / 2)
-  const composite = worn(0x2a2d30, grime, 0.86, 0.05, 0.9)
+  // Trim is a dusty mid-dark grey, not black: against pale paint black reads as a hole, grey as a part.
+  const composite = worn(0x43484b, grime, 0.86, 0.05, 0.95)
   const glass = glassMaterial(grime, pane)
   const metal = worn(0x8b9096, grime, 0.36, 0.9, 0.6)
   const rubber = worn(0x0b0b0c, grime, 0.9, 0, 0.95)
@@ -423,7 +440,7 @@ export function buildBody(spec: CarSpec, grime: MaterialSet, tyreRubber?: Materi
     return mesh
   }
 
-  const shellMesh = add(new Mesh(wearable(shell(shape, axles)), paint))
+  const shellMesh = add(new Mesh(wearable(shell(shape, axles, 60, { inner: spec.front.halfTrack - 0.285 / 2 - 0.04, y: bottom + spec.wheelRadius, radius: spec.wheelRadius + WELL + 0.02 })), paint))
   const loose: CarBody['loose'] = []
   // Glass first, then a painted frame just inside it showing as pillars and roof where panels are laid over.
   const cabinMesh = add(new Mesh(wearable(cabin(shape, 0, 0)), glass))
@@ -438,7 +455,8 @@ export function buildBody(spec: CarSpec, grime: MaterialSet, tyreRubber?: Materi
     box(paint, 0.06, 0.5, 0.09, side * (shape.half - 0.26), shape.belt + 0.25, 0.42)
     box(paint, 0.07, 0.72, 0.085, side * (shape.half - 0.3), shape.belt + 0.2, 1.18, -0.98)
     // Sill plate and mirror.
-    box(composite, 0.06, 0.13, shape.length * 0.5, side * (shape.half - 0.01), shape.floor + 0.14, 0.05)
+    // The sill plate runs from behind the front tyre to ahead of the rear one, clear of both.
+    box(composite, 0.06, 0.13, Math.max(0.3, axles[1] - axles[0] - 2 * (spec.wheelRadius + 0.1)), side * (shape.half - 0.01), shape.floor + 0.14, (axles[0] + axles[1]) / 2)
     loose.push({ mesh: box(composite, 0.16, 0.09, 0.07, side * (shape.half + 0.07), shape.belt + 0.1, -0.5), strength: 0.18 })
     // Door and panel cuts, as thin dark lines standing a hair proud.
     for (const z of [-0.42, 0.44, 1.26]) box(composite, 0.012, 0.42, 0.014, side * (shape.half + 0.002), shape.belt - 0.26, z)
@@ -502,9 +520,13 @@ export function buildBody(spec: CarSpec, grime: MaterialSet, tyreRubber?: Materi
   const dark = worn(0x1b1d20, grime, 0.5, 0.7, 0.6)
   group.add(...buildGreebles(shape, { composite, metal, dark, accent, rubber, lens }, axles, spec.front.halfTrack, spec.wheelRadius))
   // Underbody tray.
-  box(composite, shape.half * 1.5, 0.03, shape.length * 0.8, 0, shape.floor + 0.02, 0)
+  // The undertray stops short of the tyres' inner faces.
+  box(composite, shape.half * 1.14, 0.03, shape.length * 0.8, 0, shape.floor + 0.02, 0)
 
   // Wheels and arches.
+  const wellDark = worn(0x101113, grime, 0.95, 0, 0.6)
+  const wellInside = worn(0x101113, grime, 0.95, 0, 0.6)
+  wellInside.side = BackSide
   const wheels: Group[] = []
   const width = 0.285
   const rubberMesh = tyre(spec.wheelRadius, width)
@@ -518,13 +540,28 @@ export function buildBody(spec: CarSpec, grime: MaterialSet, tyreRubber?: Materi
       wheel.traverse((o) => (o.castShadow = true))
       wheels.push(wheel)
       group.add(wheel)
-      const over = arch(spec.wheelRadius, composite)
-      over.position.set(side * (shape.half - 0.015), bottom + spec.wheelRadius - 0.16, -axle.ahead)
+      const over = arch(spec.wheelRadius, paint)
+      over.position.set(side * (shape.half + 0.075), bottom + spec.wheelRadius, -axle.ahead)
       over.traverse((o) => (o.castShadow = true))
       mergeStatic(over)
       group.add(over)
       // The wheel well: a dark box set into the flank so no paint shows behind the tyre.
-      box(composite, 0.34, spec.wheelRadius * 1.75, spec.wheelRadius * 2.5, side * (shape.half - 0.17), bottom + spec.wheelRadius * 0.82, -axle.ahead)
+      // The body is lower than the top of its tyres, so over each wheel it has a guard of its own: a half-round of
+      // the body's own painted metal from inside the flank out over the tread, dark on its underside where the tyre
+      // runs. Without it the tyre stood up through the bonnet line in a black box.
+      const guard = new CylinderGeometry(spec.wheelRadius + WELL + 0.015, spec.wheelRadius + WELL + 0.015, 0.36, 32, 1, true, 0, Math.PI)
+      guard.rotateZ(Math.PI / 2)
+      const over2 = add(new Mesh(wearable(guard), paint))
+      over2.position.set(side * (shape.half - 0.1), bottom + spec.wheelRadius, -axle.ahead)
+      const hollow = new CylinderGeometry(spec.wheelRadius + WELL, spec.wheelRadius + WELL, 0.36, 32, 1, true, 0, Math.PI)
+      hollow.rotateZ(Math.PI / 2)
+      const well = add(new Mesh(wearable(hollow), wellInside))
+      well.position.copy(over2.position)
+      // The back of the well: a thin dark plate against the body's own wall, inboard of the tyre and clear of it.
+      // (It was a block the width of the tyre, standing where the tyre is.)
+      const tall = bottom + spec.wheelRadius * 2 + WELL - shape.floor
+      const panel = add(new Mesh(wearable(new BoxGeometry(0.012, tall, (spec.wheelRadius + WELL) * 2)), wellDark))
+      panel.position.set(side * (spec.front.halfTrack - width / 2 - 0.04 + 0.008), shape.floor + tall / 2, -axle.ahead)
     }
   }
   // The cabin, for the driver's view and for anyone looking in through the glass.

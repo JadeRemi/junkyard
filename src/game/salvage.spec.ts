@@ -47,20 +47,16 @@ it('finds nothing out of scanner range and marks what comes into it', () => {
   expect(salvage.nearest(100, 0)!.distance).toBeLessThan(140)
 })
 
-it('is not taken by driving past, only by standing beside it for a moment', () => {
+it('is taken as the car comes up to it, before the car can touch it, and not from further off', () => {
   const finds = placeFinds(7, SITES)
   const salvage = new Salvage(finds)
   const target = finds[0]
-  expect(run(salvage, 3, target.x + 2, target.z, 12).filter((e) => e.startsWith('taken'))).toEqual([])
-  expect(salvage.progress).toBe(0)
-  expect(salvage.beside).toBe(target)
-  run(salvage, SALVAGE.hold * 0.5, target.x + 2, target.z, 0.2)
-  expect(salvage.progress).toBeGreaterThan(0.4)
+  // Passing well clear takes nothing.
+  expect(run(salvage, 1, target.x + SALVAGE.reach + 3, target.z, 12).filter((e) => e.startsWith('taken'))).toEqual([])
   expect(salvage.taken.size).toBe(0)
-  // Pulling away lets it go again.
-  run(salvage, 1, target.x + 2, target.z, 8)
-  expect(salvage.progress).toBe(0)
-  const seen = run(salvage, SALVAGE.hold + 0.1, target.x + 2, target.z, 0)
+  // A car's nose is some 2.3 m ahead of its middle and the case half a metre deep: it is in reach before they meet.
+  expect(SALVAGE.reach).toBeGreaterThan(2.3 + 0.7 + 2)
+  const seen = run(salvage, 0.1, target.x + SALVAGE.reach - 0.5, target.z, 20)
   expect(seen).toContain(`taken:${target.id}`)
   expect(salvage.taken.has(target.id)).toBe(true)
   expect(salvage.marked.some((f) => f.id === target.id)).toBe(false)

@@ -1,5 +1,5 @@
 /** Everything the player does with a key that can be moved to another key. */
-export const ACTIONS = ['throttle', 'brake', 'left', 'right', 'handbrake', 'leap', 'boost', 'gearUp', 'gearDown', 'view', 'turret', 'fire', 'reset', 'map'] as const
+export const ACTIONS = ['throttle', 'brake', 'left', 'right', 'handbrake', 'leap', 'boost', 'gearUp', 'gearDown', 'view', 'turret', 'reset', 'map'] as const
 export type Action = (typeof ACTIONS)[number]
 
 export const ACTION_LABELS: Record<Action, string> = {
@@ -14,7 +14,6 @@ export const ACTION_LABELS: Record<Action, string> = {
   gearDown: 'Gear down, when manual',
   view: 'Chase / cockpit view',
   turret: 'Raise / stow the roof turret',
-  fire: 'Fire, with the turret raised',
   reset: 'Reset the car',
   map: 'Map',
 }
@@ -31,7 +30,6 @@ export const DEFAULT_KEYS: Record<Action, string> = {
   gearDown: 'KeyQ',
   view: 'KeyC',
   turret: 'KeyT',
-  fire: 'KeyF',
   reset: 'KeyR',
   map: 'KeyM',
 }

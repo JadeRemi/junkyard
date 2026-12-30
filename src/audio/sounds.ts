@@ -1,9 +1,9 @@
 /**
  * Every sound the game can make, and the recordings each is made from.
  *
- * Nothing here is generated: each sound is one or more recordings, as files under `public/sounds/`.
- * A sound with no file yet is simply silent — the game asks for it all the same, so putting the file
- * there is all it takes. Several files for one sound are variants: one is drawn each time, never the
+ * Each sound is one or more files under `sounds/`. A file named in `RECORDED` is a recording and is
+ * fetched; any other is made by the game itself from the recipe for its name (`synth.ts`), so every
+ * sound here is heard whether or not anyone has recorded it. Several files for one sound are variants: one is drawn each time, never the
  * same twice running, and played at a pitch and loudness drawn within the ranges given, so that no
  * two shots, knocks or footfalls are alike. Recordings are used as they are — 44.1 or 48 kHz, 16 bit
  * or better, Ogg Vorbis or Opus at a rate that leaves no artefact, or FLAC.
@@ -27,6 +27,12 @@ export interface SoundDef {
   /** For a running thing recorded at several speeds: the value each file was recorded at, in the order of `files`. */
   recordedAt?: number[]
 }
+
+/**
+ * The files that are there as recordings under `public/sounds/`. A sound's file that is not named here is not
+ * asked for from the server at all: it is made by `synth.ts`. None are recordings yet.
+ */
+export const RECORDED: readonly string[] = []
 
 export const SOUNDS = {
   // The car.

@@ -327,3 +327,54 @@ export function creosote(seed: number, coarse = false): MeshArrays {
   }
   return finish(out)
 }
+
+/**
+ * What is left standing of a column cactus that has been broken off: a hand's height of its ribbed
+ * trunk, torn unevenly across, the wet pale flesh of its inside showing in the break.
+ */
+export function cactusStump(seed: number): MeshArrays {
+  const rng = random(seed)
+  const out = soup()
+  const ribs = 9
+  const around = 18
+  const radius = 0.085
+  const rim: Array<{ low: V; high: V; n: V; lit: number }> = []
+  for (let k = 0; k <= around; k++) {
+    const angle = ((k % around) / around) * Math.PI * 2
+    const crest = Math.cos(ribs * angle)
+    const n: V = [Math.cos(angle), 0, Math.sin(angle)]
+    const r = radius * (1 + crest * 0.2)
+    // Torn, not cut: the break stands higher on one side than the other, and no two ribs end level.
+    const tall = 0.17 + Math.cos(angle - 1.1) * 0.05 + (k % around === 0 ? 0 : between(rng, -0.025, 0.025))
+    rim.push({ low: [n[0] * r, -0.06, n[2] * r], high: [n[0] * r, tall, n[2] * r], n, lit: 0.62 + crest * 0.38 })
+  }
+  rim[around] = { ...rim[0] }
+  const heart: V = [0, 0.13, 0]
+  for (let k = 0; k < around; k++) {
+    const a = rim[k]
+    const b = rim[k + 1]
+    for (const [p, n, lit] of [[a.low, a.n, a.lit], [b.low, b.n, b.lit], [b.high, b.n, b.lit], [a.low, a.n, a.lit], [b.high, b.n, b.lit], [a.high, a.n, a.lit]] as Array<[V, V, number]>) point(out, p, n, lit, 0.9, 0)
+    // The break: flesh, far paler than the skin, hollowed toward the middle.
+    for (const [p, lit] of [[a.high, 0.95], [b.high, 0.95], [heart, 0.7]] as Array<[V, number]>) point(out, p, [0, 1, 0], lit, 0.16, 0)
+  }
+  return finish(out)
+}
+
+/** What is left of a juniper snapped off at the foot: a short length of trunk, its top pale new wood and splinters. */
+export function juniperStump(seed: number): MeshArrays {
+  const rng = random(seed)
+  const out = soup()
+  const top: V = [between(rng, -0.02, 0.02), 0.13, between(rng, -0.02, 0.02)]
+  limb(out, [0, -0.04, 0], top, 0.09, 0.066, 7, 0.3, 0, 0)
+  for (let k = 0; k < 7; k++) {
+    const a = (k / 7) * Math.PI * 2
+    const b = ((k + 1) / 7) * Math.PI * 2
+    for (const p of [[top[0] + Math.cos(a) * 0.066, top[1], top[2] + Math.sin(a) * 0.066], [top[0] + Math.cos(b) * 0.066, top[1], top[2] + Math.sin(b) * 0.066], [top[0], top[1] + 0.012, top[2]]] as V[]) point(out, p, [0, 1, 0], 1, 0, 0)
+  }
+  for (let k = 0; k < 6; k++) {
+    const a = rng() * Math.PI * 2
+    const from: V = [top[0] + Math.cos(a) * 0.05, top[1] - 0.01, top[2] + Math.sin(a) * 0.05]
+    stick(out, from, along(from, unit([Math.cos(a) * 0.4, 1, Math.sin(a) * 0.4]), between(rng, 0.04, 0.1)), 0.012, 0.002, [0.95, 1], [0, 0])
+  }
+  return finish(out)
+}

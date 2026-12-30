@@ -135,3 +135,17 @@ it('lets a driver hold 120 km/h along the loop for ninety seconds without leavin
   expect(car.telemetry.speed * 3.6).toBeGreaterThan(100)
   expect(car.body.translation().y).toBeGreaterThan(loop.y[station] - 1)
 })
+
+it('runs each end of an open road down into the ground with sand over it, and leaves the rest where the table says', () => {
+  const r = world.roads.findIndex((road) => road.kind === 'secondary' && road.carriage[0] !== 3)
+  expect(r).toBeGreaterThanOrEqual(0)
+  const road = world.roads[r]
+  const s = roads[r].surface
+  const middleOf = (i: number): number => (s.positions[i * 12 + 1] + s.positions[i * 12 + 4]) / 2
+  expect(road.y[0] - middleOf(0)).toBeGreaterThan(1.2)
+  expect(s.colors![1]).toBe(1)
+  // Each station nearer the end lies lower against the table than the one before it.
+  for (let i = 0; i < 6; i++) expect(road.y[i] - middleOf(i)).toBeGreaterThan(road.y[i + 1] - middleOf(i + 1))
+  const mid = Math.floor(road.count / 2)
+  expect(middleOf(mid)).toBeCloseTo(road.y[mid], 2)
+})

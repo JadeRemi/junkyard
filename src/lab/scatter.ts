@@ -1,9 +1,9 @@
 import { attribute, fract, mix, mx_cell_noise_float, mx_noise_float, positionLocal, positionWorld, sin, smoothstep, step, time, vec3 } from 'three/tsl'
 import type RAPIER from '@dimforge/rapier3d-compat'
-import { BufferAttribute, BufferGeometry, DoubleSide, Euler, Group, InstancedMesh, Matrix4, MeshStandardNodeMaterial, Quaternion, Vector3, type Material } from 'three/webgpu'
+import { BufferAttribute, BufferGeometry, DoubleSide, Euler, Group, InstancedMesh, Matrix4, Mesh, MeshStandardNodeMaterial, Quaternion, Vector3, type Material } from 'three/webgpu'
 import type { F, V3 } from '../render/materials/procedural/noise'
 import type { MeshArrays } from '../world/build/boxes'
-import { cactus, creosote, juniper, yucca } from '../world/build/plants'
+import { cactus, cactusStump, creosote, juniper, juniperStump, yucca } from '../world/build/plants'
 import { boulder, shrub, shrubMound, tuft, type Rock } from '../world/build/rock'
 import { SCATTER, type Strewer } from '../world/gen/scatter'
 
@@ -30,14 +30,14 @@ const SHAPES = [11, 23, 37]
  * off, how far each of those is drawn, how many of each can be drawn at once, and — for the ones
  * with a trunk a car would stop against — how thick and how tall that trunk is for a plant of size one.
  */
-const KINDS: Array<{ fine: () => MeshArrays; far: () => MeshArrays; near: number; reach: number; most: [number, number]; trunk?: [number, number] }> = [
+const KINDS: Array<{ fine: () => MeshArrays; far: () => MeshArrays; near: number; reach: number; most: [number, number]; trunk?: [number, number]; stump?: () => MeshArrays; fells?: number }> = [
   { fine: () => shrub(101, 'sage'), far: () => shrubMound(101, 'sage'), near: 70, reach: 380, most: [420, 1600] },
   { fine: () => shrub(108, 'thorn'), far: () => shrubMound(108, 'thorn'), near: 70, reach: 380, most: [420, 1600] },
   { fine: () => shrub(115, 'dead'), far: () => shrubMound(115, 'dead'), near: 70, reach: 200, most: [420, 1600] },
   { fine: () => creosote(131), far: () => creosote(131, true), near: 70, reach: 380, most: [260, 1400] },
-  { fine: () => juniper(149), far: () => juniper(149, true), near: 120, reach: 640, most: [70, 700], trunk: [0.06, 0.5] },
+  { fine: () => juniper(149), far: () => juniper(149, true), near: 120, reach: 640, most: [70, 700], trunk: [0.06, 0.5], stump: () => juniperStump(149), fells: 12 },
   { fine: () => yucca(163), far: () => yucca(163, true), near: 60, reach: 300, most: [260, 900] },
-  { fine: () => cactus(177), far: () => cactus(177, true), near: 90, reach: 520, most: [140, 700], trunk: [0.09, 1] },
+  { fine: () => cactus(177), far: () => cactus(177, true), near: 90, reach: 520, most: [140, 700], trunk: [0.09, 1], stump: () => cactusStump(177), fells: 5 },
 ]
 /** Most squares of each kind strewn in one frame. */
 const ROCK_CELLS = 4
@@ -107,6 +107,20 @@ export function leafMassMaterial(look: { dry: [number, number, number]; green: [
   return material
 }
 
+/** What the car did to a plant: which kind, where, how big it was, and whether it was felled or only flattened. */
+export interface Struck {
+  kind: number
+  x: number
+  y: number
+  z: number
+  size: number
+  felled: boolean
+}
+
+/** A bush gives way to anything faster than this, m/s; and no more than this many felled plants lie about at once. */
+const CRUSH = 1.5
+const LYING = 8
+
 interface List {
   mesh: InstancedMesh
   count: number
@@ -138,6 +152,12 @@ export class Scatter {
   private readonly shrubFar: List[]
   private readonly tufts: List
   private readonly solids = new Map<string, RAPIER.Collider>()
+  /** Plants the car has flattened or felled, by the square they are in and their place in it. They stay so. */
+  private readonly broken = new Set<string>()
+  private readonly stumps: Array<List | null>
+  /** Felled plants lying where they fell, each a body of its own. */
+  private readonly lying: Array<{ body: RAPIER.RigidBody; shown: Group }> = []
+  private readonly scrub: Material
   private solidOn = false
   private readonly filled = new Vector3(Infinity, 0, Infinity)
   private stale = true
@@ -158,6 +178,7 @@ export class Scatter {
     private readonly rapier: typeof RAPIER,
   ) {
     const scrub = scrubMaterial()
+    this.scrub = scrub
     const list = (arrays: MeshArrays, material: Material, capacity: number, casts: boolean): List => {
       const mesh = new InstancedMesh(geometry(arrays), material, capacity)
       mesh.castShadow = casts
@@ -179,6 +200,7 @@ export class Scatter {
     this.shrubFine = KINDS.map((kind) => list(kind.fine(), scrub, kind.most[0], true))
     this.shrubFar = KINDS.map((kind) => list(kind.far(), scrub, kind.most[1], kind.trunk !== undefined))
     this.tufts = list(tuft(5), scrub, 4200, false)
+    this.stumps = KINDS.map((kind) => (kind.stump ? list(kind.stump(), scrub, 200, false) : null))
   }
 
   reach(share: number): void {
@@ -233,7 +255,124 @@ export class Scatter {
     this.fill(eye, car)
   }
 
+  /**
+   * What the car is driving through at this moment. A bush under it is flattened and stays flat. A cactus or a tree
+   * stops the car unless it is going fast enough to break it: then it snaps at the foot, a stump is left, and the
+   * rest of it is thrown down ahead of the car as a thing of its own, to lie where it lands.
+   */
+  strike(car: { x: number; z: number; heading: number; vx: number; vz: number }): Struck[] {
+    const speed = Math.hypot(car.vx, car.vz)
+    const out: Struck[] = []
+    if (!this.solidOn || speed < CRUSH) return out
+    const sin = Math.sin(car.heading)
+    const cos = Math.cos(car.heading)
+    const cx = Math.floor(car.x / SCATTER.cell)
+    const cz = Math.floor(car.z / SCATTER.cell)
+    const look = (held: Float32Array | undefined, prefix: string, key: string): void => {
+      if (!held) return
+      for (let k = 0; k + SCATTER.shrub - 1 < held.length; k += SCATTER.shrub) {
+        const dx = held[k] - car.x
+        const dz = held[k + 2] - car.z
+        if (Math.abs(dx) > 5 || Math.abs(dz) > 5) continue
+        const id = `${prefix}${key},${k}`
+        if (this.broken.has(id)) continue
+        const kind = KINDS[held[k + 5]]
+        const size = held[k + 3]
+        // A trunk is met a frame's travel early: it must break before the car has stopped against it.
+        const radius = kind.trunk ? kind.trunk[0] * size + 0.2 + speed * 0.035 : Math.min(0.7, size * 0.3)
+        // Within the car's own outline, reckoned along it and across it.
+        if (Math.abs(dx * cos + dz * sin) > 1.0 + radius || Math.abs(dx * sin - dz * cos) > 2.35 + radius) continue
+        if (kind.trunk && speed < (kind.fells ?? Infinity)) continue
+        this.broken.add(id)
+        this.stale = true
+        out.push({ kind: held[k + 5], x: held[k], y: held[k + 1], z: held[k + 2], size, felled: kind.trunk !== undefined })
+        if (!kind.trunk) continue
+        const solid = this.solids.get(id)
+        if (solid) {
+          this.physics.removeCollider(solid, false)
+          this.solids.delete(id)
+        }
+        this.fell(held[k + 5], held[k], held[k + 1], held[k + 2], size, held[k + 4], car.vx, car.vz)
+      }
+    }
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const key = `${cx + dx},${cz + dz}`
+        look(this.growth.get(key)?.shrubs, 'g', key)
+        look(this.plants.get(key), 'p', key)
+      }
+    }
+    return out
+  }
+
+  /** Brush within a fire is burnt flat where it stands. Says where each was, for whatever goes on burning. */
+  scorch(x: number, z: number, radius: number): Array<{ x: number; y: number; z: number }> {
+    const out: Array<{ x: number; y: number; z: number }> = []
+    const cx = Math.floor(x / SCATTER.cell)
+    const cz = Math.floor(z / SCATTER.cell)
+    const look = (held: Float32Array | undefined, prefix: string, key: string): void => {
+      if (!held) return
+      for (let k = 0; k + SCATTER.shrub - 1 < held.length; k += SCATTER.shrub) {
+        if (Math.hypot(held[k] - x, held[k + 2] - z) > radius || KINDS[held[k + 5]].trunk) continue
+        const id = `${prefix}${key},${k}`
+        if (this.broken.has(id)) continue
+        this.broken.add(id)
+        this.stale = true
+        out.push({ x: held[k], y: held[k + 1], z: held[k + 2] })
+      }
+    }
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const key = `${cx + dx},${cz + dz}`
+        look(this.growth.get(key)?.shrubs, 'g', key)
+        look(this.plants.get(key), 'p', key)
+      }
+    }
+    return out
+  }
+
+  /** Throws down what stood above the stump: the plant itself, whole, as a body that falls, rolls and comes to rest. */
+  private fell(kindAt: number, x: number, y: number, z: number, size: number, yaw: number, vx: number, vz: number): void {
+    const kind = KINDS[kindAt]
+    const tall = (kindAt === 4 ? 0.85 : 0.8) * size
+    const radius = kind.trunk![0] * size * (kindAt === 4 ? 3.2 : 1.15)
+    const speed = Math.hypot(vx, vz) || 1
+    const body = this.physics.createRigidBody(
+      this.rapier.RigidBodyDesc.dynamic()
+        .setTranslation(x, y + 0.2 * size + tall / 2, z)
+        .setLinvel(vx * 0.28, 1.2, vz * 0.28)
+        // Over the way the car is going: its foot is knocked from under it.
+        .setAngvel({ x: (vz / speed) * 2.6, y: 0, z: (-vx / speed) * 2.6 })
+        .setLinearDamping(0.3)
+        .setAngularDamping(0.8),
+    )
+    this.physics.createCollider(this.rapier.ColliderDesc.cylinder(tall / 2, radius).setDensity(kindAt === 4 ? 90 : 420).setFriction(0.9).setRestitution(0.05), body)
+    const shown = new Group()
+    const mesh = new Mesh(this.shrubFine[kindAt].mesh.geometry, this.scrub)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    // The plant from a fifth of the way up, where it broke; its lower end at the lower end of the body.
+    mesh.scale.set(size, size, size)
+    mesh.position.y = -tall / 2 - 0.2 * size
+    mesh.rotation.y = yaw
+    shown.add(mesh)
+    this.group.add(shown)
+    this.lying.push({ body, shown })
+    if (this.lying.length > LYING) {
+      const old = this.lying.shift()!
+      this.physics.removeRigidBody(old.body)
+      this.group.remove(old.shown)
+    }
+  }
+
   update(eye: Vector3, car: { x: number; z: number }): void {
+    for (const { body, shown } of this.lying) {
+      if (body.isSleeping()) continue
+      const p = body.translation()
+      const q = body.rotation()
+      shown.position.set(p.x, p.y, p.z)
+      shown.quaternion.set(q.x, q.y, q.z, q.w)
+    }
     // Looked into only when the eye has entered another square, or while squares in reach are still to be strewn.
     const square = `${Math.floor(eye.x / SCATTER.cell)},${Math.floor(eye.z / SCATTER.cell)},${this.share}`
     if (square !== this.square || this.owing) {
@@ -302,7 +441,7 @@ export class Scatter {
   private fill(eye: Vector3, car: { x: number; z: number }): void {
     this.filled.copy(eye)
     this.stale = false
-    const lists = [...this.large, ...this.medium, ...this.far, ...this.small, ...this.pebbles, ...this.shrubFine, ...this.shrubFar, this.tufts]
+    const lists = [...this.large, ...this.medium, ...this.far, ...this.small, ...this.pebbles, ...this.shrubFine, ...this.shrubFar, this.tufts, ...this.stumps.filter((l): l is List => l !== null)]
     for (const list of lists) list.count = 0
     const share = this.share
     // Shrinking into the ground over the last eighth of its reach.
@@ -353,6 +492,14 @@ export class Scatter {
       const kind = KINDS[held[k + 5]]
       const distance = Math.hypot(held[k] - eye.x, held[k + 2] - eye.z)
       const size = held[k + 3]
+      if (this.broken.has(id)) {
+        // Felled, its stump is all that stands; flattened, it lies spread on the ground it grew from.
+        const left = this.stumps[held[k + 5]]
+        if (left) {
+          if (distance < 160 * share) this.put(left, held[k], held[k + 1], held[k + 2], size, size, size, held[k + 4], 0)
+        } else if (distance < kind.near * share * 1.5) this.put(this.shrubFine[held[k + 5]], held[k], held[k + 1], held[k + 2], size * 1.25, size * 0.2, size * 1.25, held[k + 4], 0.3)
+        return
+      }
       if (kind.trunk && this.solidOn) {
         const away = Math.hypot(held[k] - car.x, held[k + 2] - car.z)
         if (away < REACH.solid[0] || (away < REACH.solid[1] && this.solids.has(id))) {
@@ -388,7 +535,7 @@ export class Scatter {
         continue
       }
       const { shrubs, tufts, gravel } = grown
-      for (let k = 0; k + SCATTER.shrub - 1 < shrubs.length; k += SCATTER.shrub) plant(shrubs, k, '')
+      for (let k = 0; k + SCATTER.shrub - 1 < shrubs.length; k += SCATTER.shrub) plant(shrubs, k, `g${key},${k}`)
       // A square further off than its small things are drawn at all is not looked into.
       if (Math.max(Math.abs(cx + 0.5 - ex), Math.abs(cz + 0.5 - ez)) * SCATTER.cell > (REACH.gravel + 45) * share + SCATTER.cell) continue
       for (let k = 0; k + SCATTER.gravel - 1 < gravel.length; k += SCATTER.gravel) {
@@ -428,6 +575,11 @@ export class Scatter {
 
   dispose(): void {
     this.enable(false)
+    for (const { body, shown } of this.lying) {
+      this.physics.removeRigidBody(body)
+      this.group.remove(shown)
+    }
+    this.lying.length = 0
     for (const child of this.group.children) (child as InstancedMesh).geometry.dispose()
   }
 }

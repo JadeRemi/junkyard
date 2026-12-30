@@ -520,6 +520,8 @@ export function buildSites(world: WorldData): { chunks: PropChunk[]; solids: Sol
     else if (site.type === 'scrap') scrap(f, rng, site.radius)
     else if (site.type === 'yard') yard(f, rng, site.radius)
     else if (site.type === 'works') works(f, rng, site.radius)
+    // A container yard's boxes are their own thing (`gen/containers.ts`): nothing else stands there.
+    else if (site.type === 'depot') continue
     else wreck(f, rng, site.radius)
   }
   roadside(made, world)

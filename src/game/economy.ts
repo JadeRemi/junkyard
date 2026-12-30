@@ -61,6 +61,8 @@ export const SCRAP = {
   find: [35, 60] as [number, number],
   /** What the player has before finding anything. */
   start: 0,
+  /** Whether every upgrade is owned from the start. On for now, while the game is being made; off, each is bought with scrap. */
+  ownsAll: true,
 }
 
 /** How much scrap a find holds: decided by which find it is, so the same find is always worth the same. */
@@ -86,8 +88,11 @@ export class Wallet {
   scrap = SCRAP.start
   private readonly bought = new Set<string>()
 
+  /** `all`: every upgrade is owned without being bought. */
+  constructor(private readonly all = false) {}
+
   owns(upgrade: Upgrade): boolean {
-    return this.bought.has(upgrade)
+    return this.all || this.bought.has(upgrade)
   }
 
   /** Whether a paint or a body part is owned: named `paint:<id>` or `body:<part>`. What costs nothing is owned from the start. */
@@ -106,7 +111,7 @@ export class Wallet {
   }
 
   canBuy(upgrade: Upgrade): boolean {
-    return !this.bought.has(upgrade) && this.scrap >= PRICES[upgrade]
+    return !this.owns(upgrade) && this.scrap >= PRICES[upgrade]
   }
 
   /** Pays for an upgrade if it can be paid for and is not owned already; says whether it was bought. */

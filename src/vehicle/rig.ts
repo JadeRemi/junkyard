@@ -87,10 +87,10 @@ export class CarRig {
    * Moves the roof mount toward a direction given in the world. The mount works in the car's own
    * frame, so the car turning under it is something it has to keep up with.
    */
-  aim(dt: number, direction: Vector3): void {
+  aim(dt: number, direction: Vector3, state?: { heat: number; locked: boolean }): void {
     const local = AIM.copy(direction).applyQuaternion(INVERSE.copy(this.group.quaternion).invert())
     this.turret.step(dt, Math.atan2(-local.x, -local.z), Math.asin(Math.max(-1, Math.min(1, local.y))))
-    this.turretRig?.update(this.turret, dt)
+    this.turretRig?.update(this.turret, dt, state)
   }
 
   /** Where a round would leave from and which way, in the world; false unless the mount is up and on its target. */

@@ -61,7 +61,9 @@ export function easeBlocked(now: number, blocked: boolean, dt: number): number {
  * however far the speed is from the one it was recorded at.
  */
 export function layers(value: number, recordedAt: readonly number[]): Array<{ gain: number; rate: number }> {
-  const out = recordedAt.map(() => ({ gain: 0, rate: 1 }))
+  // Every layer is kept at the pitch it would have if it were heard, silent or not: a layer whose pitch is only
+  // set as it fades in is heard sliding to it, a note struck each time the value crosses from one pair to the next.
+  const out = recordedAt.map((at) => ({ gain: 0, rate: value / at }))
   if (recordedAt.length === 0) return out
   if (value <= recordedAt[0]) {
     out[0] = { gain: 1, rate: value / recordedAt[0] }

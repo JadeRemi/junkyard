@@ -103,9 +103,6 @@ export class Menu {
       dd.textContent = does
       keys.append(dt, dd)
     }
-    const credits = document.createElement('p')
-    credits.className = 'menu-credits'
-    credits.textContent = 'Roof turret shape: Sci-Fi Rotary Turret by David W CG, CC-BY 4.0, modified.'
 
     // A new world: type a seed or roll one.
     const world = document.createElement('div')
@@ -144,7 +141,7 @@ export class Menu {
     // The garage: what there is to buy, what it costs in scrap, and — once bought — whether it is on the car.
     const garage = document.createElement('div')
     garage.className = 'menu-garage'
-    const fitted: Partial<Record<Upgrade, 'bullBar' | 'chains' | 'jet'>> = { bullBar: 'bullBar', chains: 'chains', jet: 'jet' }
+    const fitted: Partial<Record<Upgrade, 'barOn' | 'chainsOn' | 'jetOn'>> = { bullBar: 'barOn', chains: 'chainsOn', jet: 'jetOn' }
     const stock = (): void => {
       garage.replaceChildren()
       const purse = document.createElement('p')
@@ -276,6 +273,7 @@ export class Menu {
         onChange: (x) => settings.set('dayLength', x),
       }),
       check({ label: 'Travel points must be found before they can be used', value: v.travelFound, onChange: (x) => settings.set('travelFound', x) }),
+      check({ label: 'Fog of war: the map shows only where the car has been', value: v.fog, onChange: (x) => settings.set('fog', x) }),
       ),
       panel(
         'Graphics',
@@ -298,10 +296,10 @@ export class Menu {
       heading('Display'),
       choice({ label: 'Speed in', options: [{ value: 'kmh', label: 'km/h' }, { value: 'mph', label: 'mph' }], value: v.units, onChange: (x) => settings.set('units', x) }),
       check({ label: 'Minimap turns with the car', value: v.mapTurns, onChange: (x) => settings.set('mapTurns', x) }),
+      check({ label: 'Coordinates under the minimap', value: v.coords, onChange: (x) => settings.set('coords', x) }),
       ),
       panel('Garage', garage),
       panel('Controls', keys, button('Default keys', () => bindings.reset())),
-      panel('Credits', credits),
     )
     show(0)
     this.first = () => show(0)

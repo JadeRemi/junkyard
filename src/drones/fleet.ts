@@ -1,5 +1,6 @@
 import { stream, type Random } from '../core/rng'
 import type { WorldData } from '../world/gen/types'
+import { burn, COMBAT, condition, damage, hullFor, lift, type Hull } from './combat'
 import { droneAt, fly, HAULER, SCOUT, type DroneSpec, type DroneState } from './flight'
 import { CLEARANCE, NavGraph, type Vec3 } from './nav'
 
@@ -13,7 +14,7 @@ export interface Targetable {
 }
 
 export type DroneKind = 'scout' | 'hauler'
-type Mode = 'transit' | 'loiter' | 'inspect' | 'yield' | 'landing' | 'landed' | 'takeoff' | 'tumble' | 'down'
+type Mode = 'transit' | 'loiter' | 'inspect' | 'attack' | 'flee' | 'yield' | 'landing' | 'landed' | 'takeoff' | 'tumble' | 'down'
 
 /** How high a drone's middle is above the ground when it stands on it, by kind. */
 export const STANDS: Record<DroneKind, number> = { scout: 0.3, hauler: 0.95 }
@@ -40,6 +41,10 @@ export interface Drone extends Targetable {
   /** While it has been knocked out of control: seconds until it has itself in hand again, and how it is turning over, rad/s. */
   tumble: number
   spin: Vec3
+  /** What its body has taken. */
+  hull: Hull
+  /** A raider is an enemy from the start and comes for the car when it sees it; the rest fight only when shot at. */
+  readonly raider: boolean
 }
 
 /** What the drones need to know about the car. */
@@ -58,7 +63,9 @@ const LOSE = 280
 /**
  * Every drone in the level. Each has somewhere to go and flies there through the navigation graph;
  * over a site it may stop and circle; if the car comes by, a scout may fall in beside it for a while
- * and then lose interest; anything that gets too close is given room. None of them attack.
+ * and then lose interest; anything that gets too close is given room. Most mean no harm. A share of the
+ * scouts are raiders: seeing the car, one comes and circles it at a distance, shooting, until it is
+ * hurt enough to run or the car has left it behind; and any drone shot at does the same for a while.
  */
 export class Fleet {
   readonly drones: Drone[] = []
@@ -80,6 +87,8 @@ export class Fleet {
     for (const d of this.drones) {
       d.bored = Math.max(0, d.bored - dt)
       if (d.mode === 'down') continue
+      // On fire, it goes on burning whatever else it does, and that alone can finish it.
+      if (burn(d.kind, d.hull, dt)) this.finish(d, { x: 0, y: 0, z: 0 })
       // Run into by the car: thrown the way the car was going, and up, and it loses itself for a moment.
       if (car && d.mode !== 'tumble') {
         const gap = Math.hypot(car.x - d.state.x, car.y + 0.5 - d.state.y, car.z - d.state.z)
@@ -102,7 +111,9 @@ export class Fleet {
           this.keepApart(d, want)
           if (d.mode !== 'landing') this.keepUp(d, want)
           // Rotors still coming up to speed lift less.
-          fly(d.state, d.spec, want.x * d.power, d.mode === 'takeoff' ? want.y * d.power : want.y, want.z * d.power, dt)
+          // With a rotor gone it has less to fly on: slower, and it cannot hold its height as it did.
+          const left = lift(d.kind, d.hull)
+          fly(d.state, d.spec, want.x * d.power * left, (d.mode === 'takeoff' ? want.y * d.power : want.y) * left - (1 - left) * 2.5, want.z * d.power * left, dt)
         }
       }
       d.position.x = d.state.x
@@ -119,16 +130,21 @@ export class Fleet {
     const start = this.pickNode(kind)
     const n = this.nav.nodes[start]
     const state = droneAt(n.x + (this.rng() - 0.5) * 20, n.y + this.rng() * 6, n.z + (this.rng() - 0.5) * 20, this.rng() * Math.PI * 2)
+    const id = this.drones.length
+    // Every so-manyth scout, by its number: the same ones in the same world, and nothing else drawn by chance moves.
+    const raider = kind === 'scout' && Math.floor(id * COMBAT.raiders) !== Math.floor((id + 1) * COMBAT.raiders)
     const drone: Drone = {
-      id: this.drones.length,
+      id,
       kind,
       spec,
       state,
       position: { x: state.x, y: state.y, z: state.z },
       velocity: { x: 0, y: 0, z: 0 },
       radius: spec.size / 2,
-      faction: 'neutral',
+      faction: raider ? 'enemy' : 'neutral',
       alive: true,
+      hull: hullFor(kind),
+      raider,
       mode: 'transit',
       path: [],
       goal: start,
@@ -178,6 +194,8 @@ export class Fleet {
   private think(d: Drone, dt: number, car: Quarry | null): void {
     const s = d.state
     const toCar = car ? Math.hypot(car.x - s.x, car.y - s.y, car.z - s.z) : Infinity
+
+    if ((d.faction === 'enemy' || d.raider) && this.fight(d, dt, car, toCar)) return
 
     const ground = this.nav.ground(s.x, s.z) + STANDS[d.kind]
     if (d.mode === 'landing') {
@@ -265,9 +283,58 @@ export class Fleet {
   }
 
   /** The velocity the drone wants, from what it is doing. */
+  /**
+   * What an enemy does about the car. Attacking, it keeps to a ring round the car and goes round it; hurt past
+   * what it will stand, it breaks off and runs; left behind, or its anger spent, it goes back to its rounds. Says
+   * whether it is busy with the car.
+   */
+  private fight(d: Drone, dt: number, car: Quarry | null, toCar: number): boolean {
+    const share = d.hull.points / d.hull.full
+    if (d.mode === 'flee') {
+      d.timer -= dt
+      if (!car || toCar > 420 || d.timer <= 0) {
+        if (!d.raider) d.faction = 'neutral'
+        d.bored = 60
+        this.travel(d)
+      }
+      return true
+    }
+    if (d.mode === 'attack') {
+      d.timer -= dt
+      d.phase += dt * 0.32 * d.side
+      if (share < COMBAT.breaks) {
+        d.mode = 'flee'
+        d.timer = 30
+      } else if (!car || toCar > 340 || (!d.raider && d.timer <= 0)) {
+        if (!d.raider) d.faction = 'neutral'
+        d.bored = 30 + this.rng() * 30
+        this.travel(d)
+      }
+      return true
+    }
+    if (d.raider && car && d.bored === 0 && share >= COMBAT.breaks && toCar < COMBAT.sight && (d.mode === 'transit' || d.mode === 'loiter')) {
+      d.mode = 'attack'
+      d.timer = 60
+      return true
+    }
+    return false
+  }
+
   private steer(d: Drone, car: Quarry | null): Vec3 {
     const s = d.state
     const cruise = d.spec.maxSpeed * 0.62
+    if (d.mode === 'flee' && car) {
+      const away = Math.hypot(s.x - car.x, s.z - car.z) || 1
+      return { x: ((s.x - car.x) / away) * d.spec.maxSpeed, y: d.spec.maxClimb * 0.4, z: ((s.z - car.z) / away) * d.spec.maxSpeed }
+    }
+    if (d.mode === 'attack' && car) {
+      // Its own place on a ring round the car, a little ahead of where the car is, above it; and round the ring it goes.
+      const ring = COMBAT.standOff[0] + ((d.id * 7) % 10) / 10 * (COMBAT.standOff[1] - COMBAT.standOff[0])
+      const tx = car.x + car.vx * 0.8 + Math.cos(d.phase) * ring
+      const tz = car.z + car.vz * 0.8 + Math.sin(d.phase) * ring
+      const ty = Math.max(car.y + 9 + (d.id % 5) * 2, this.nav.ground(tx, tz) + CLEARANCE)
+      return { x: (tx - s.x) * 0.9 + car.vx, y: (ty - s.y) * 1.2 + car.vy, z: (tz - s.z) * 0.9 + car.vz }
+    }
     if (d.mode === 'yield' && car) {
       const away = Math.hypot(s.x - car.x, s.z - car.z) || 1
       return { x: ((s.x - car.x) / away) * d.spec.maxSpeed * 0.5 + car.vx * 0.3, y: d.spec.maxClimb, z: ((s.z - car.z) / away) * d.spec.maxSpeed * 0.5 + car.vz * 0.3 }
@@ -312,6 +379,49 @@ export class Fleet {
    * has lost its rotors and will not recover. It tumbles, falling, until it has itself in hand again
    * or meets the ground; met hard, the ground is where it stays.
    */
+  /**
+   * A round has found a drone, arriving at `speed`, on a rotor or on the hull. It is hurt by what the round can do;
+   * a rotor shot off throws it out of control for a moment; finished, it falls. Says what was done.
+   */
+  hurt(d: Drone, speed: number, rotor: boolean, kick: Vec3): { dealt: number; lostRotor: boolean; destroyed: boolean } {
+    if (d.mode === 'down' || !d.alive) return { dealt: 0, lostRotor: false, destroyed: false }
+    const done = damage(d.kind, d.hull, speed, rotor)
+    if (done.destroyed) this.finish(d, kick)
+    else if (done.lostRotor) this.strike(d, kick, 0.45)
+    else {
+      // Shaken, not thrown: it keeps flying.
+      d.state.vx += kick.x * 0.3
+      d.state.vy += kick.y * 0.3
+      d.state.vz += kick.z * 0.3
+    }
+    return done
+  }
+
+  /** Caught by a blast: it loses that much hull outright and is thrown; says whether that finished it. */
+  scorch(d: Drone, points: number, kick: Vec3): boolean {
+    if (d.mode === 'down' || !d.alive) return false
+    d.hull.points = Math.max(0, d.hull.points - points)
+    d.hull.since = 0
+    if (d.hull.points <= 0) {
+      this.finish(d, kick)
+      return true
+    }
+    if (points > 12) this.strike(d, kick, 0.3)
+    return false
+  }
+
+  /** Finished: its rotors stop and it comes down where it is. */
+  private finish(d: Drone, kick: Vec3): void {
+    d.hull.points = 0
+    d.alive = false
+    this.strike(d, kick, 1)
+  }
+
+  /** How one is, to look at. */
+  condition(d: Drone): ReturnType<typeof condition> {
+    return condition(d.kind, d.hull)
+  }
+
   strike(d: Drone, kick: Vec3, severity: number): void {
     if (d.mode === 'down') return
     d.state.vx += kick.x
@@ -333,8 +443,9 @@ export class Fleet {
     let roused = 0
     for (const d of this.drones) {
       if (d.mode === 'down' || d.mode === 'landed' || d.mode === 'tumble' || Math.hypot(d.state.x - x, d.state.z - z) > reach) continue
+      if (d.mode === 'flee') continue
       d.faction = 'enemy'
-      d.mode = 'inspect'
+      d.mode = 'attack'
       d.timer = Math.max(d.timer, seconds)
       d.bored = 0
       if (d.side === 0) d.side = this.rng() < 0.5 ? -1 : 1

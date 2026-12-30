@@ -161,7 +161,8 @@ it('keeps a whole fleet flying for ten minutes: clear of the ground and of each 
   for (const d of fleet.drones) {
     expect(Math.abs(d.state.x)).toBeLessThan(half)
     expect(Math.abs(d.state.z)).toBeLessThan(half)
-    expect(d.faction).toBe('neutral')
+    // Only the raiders among them are anyone's enemy.
+    expect(d.faction).toBe(d.raider ? 'enemy' : 'neutral')
   }
 })
 
@@ -284,8 +285,10 @@ it('turns the drones near a place against the car for a time, and lets them be b
   const loop = world.roads[0]
   let i = 0
   while (loop.city[i] > 0.2) i += 20
+  // Those that are not raiders, first: a raider is an enemy whether provoked or not.
+  fleet.drones.sort((a, b) => Number(a.raider) - Number(b.raider))
   fleet.drones.forEach((d, k) => {
-    // Half of them close by in the air, half far off.
+    // Four of them close by in the air, the rest far off.
     d.state.x = loop.x[i] + (k < 4 ? 40 + k * 15 : 2000)
     d.state.y = loop.y[i] + 40
     d.state.z = loop.z[i]
@@ -296,7 +299,7 @@ it('turns the drones near a place against the car for a time, and lets them be b
   expect(fleet.provoke(car.x, car.z, 300, 6)).toBe(4)
   for (const [k, d] of fleet.drones.entries()) {
     expect(d.faction).toBe(k < 4 ? 'enemy' : 'neutral')
-    if (k < 4) expect(d.mode).toBe('inspect')
+    if (k < 4) expect(d.mode).toBe('attack')
   }
   // While their time lasts they stay with the car, however fast it goes off; the far ones never join.
   car.vx = 70

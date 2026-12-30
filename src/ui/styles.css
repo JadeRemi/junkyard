@@ -1,4 +1,21 @@
+@font-face {
+  font-family: 'Big Shoulders Stencil';
+  src: url('./fonts/BigShouldersStencil.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Big Shoulders';
+  src: url('./fonts/BigShoulders.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
+  /* Stencilled, for what is announced; the same face uncut, for what is pressed and what labels a thing. */
+  --display: 'Big Shoulders Stencil', 'Big Shoulders', Impact, 'Arial Narrow', sans-serif;
+  --label: 'Big Shoulders', 'Arial Narrow', sans-serif;
   --ink: #e6e1d6;
   --dim: #8d887c;
   --plate: rgba(18, 17, 14, 0.82);
@@ -131,10 +148,10 @@ body {
   appearance: none;
   padding: 8px 10px;
   border: 1px solid var(--line);
-  background: transparent;
+  background: rgba(18, 17, 14, 0.92);
   color: var(--ink);
-  font: inherit;
-  letter-spacing: 0.08em;
+  font: 600 14px/1.1 var(--label);
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   cursor: pointer;
 }
@@ -166,7 +183,7 @@ body {
 
 .choice-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(58px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
   gap: 4px;
 }
 
@@ -175,7 +192,11 @@ body {
   padding: 7px 4px;
   border: 1px solid var(--line);
   text-align: center;
-  font-size: 11px;
+  font: 600 13px/1.1 var(--label);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--dim);
   cursor: pointer;
 }
@@ -286,16 +307,64 @@ body {
   color: var(--accent);
 }
 
-.minimap {
+.minimap-box {
   position: fixed;
   left: 16px;
   bottom: 16px;
   width: 176px;
-  height: 176px;
   pointer-events: none;
 }
 
-.minimap[hidden],
+.minimap {
+  position: relative;
+  width: 176px;
+  height: 176px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #14130f;
+  box-shadow: 0 0 0 1px rgba(230, 225, 214, 0.35);
+}
+
+/* The map lies back: its far edge is further from the eye than its near one. */
+.minimap-ground {
+  position: absolute;
+  transform: perspective(640px) rotateX(33deg);
+  transform-origin: 50% 50%;
+}
+
+.minimap-top {
+  position: absolute;
+  inset: 0;
+  width: 176px;
+  height: 176px;
+}
+
+/* A shade over the far edge, where the map runs off into the distance. */
+.minimap::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(180deg, rgba(20, 19, 15, 0.28) 0%, rgba(20, 19, 15, 0) 26%);
+}
+
+.minimap-place {
+  margin-top: 8px;
+  height: 14px;
+  text-align: center;
+  color: var(--ink);
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgba(20, 19, 15, 0.9);
+  white-space: pre;
+}
+
+.minimap-place[hidden] {
+  visibility: hidden;
+  display: block;
+}
+
+.minimap-box[hidden],
 .mapscreen[hidden],
 .menu[hidden] {
   display: none;
@@ -543,7 +612,7 @@ body {
 }
 
 .salvage-count::before {
-  content: 'Finds ';
+  content: 'Salvage ';
   color: var(--dim);
   font-size: 11px;
   letter-spacing: 0.08em;
@@ -579,16 +648,40 @@ body {
 .salvage-note {
   position: fixed;
   left: 50%;
-  top: 18%;
+  top: 15%;
   transform: translateX(-50%);
-  padding: 8px 18px;
-  background: var(--plate);
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  letter-spacing: 0.12em;
+  font: 800 30px/1 var(--display);
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  font-size: 12px;
+  white-space: nowrap;
+  color: transparent;
+  background: linear-gradient(180deg, #f6ecd0 0%, #e0b057 48%, #9a6a2b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  /* A soft dark edge, so it holds against sky and sand alike without a plate behind it. */
+  filter: drop-shadow(0 1px 0 rgba(20, 19, 15, 0.5)) drop-shadow(0 0 9px rgba(20, 19, 15, 0.42));
   pointer-events: none;
+  animation: note-in 0.6s cubic-bezier(0.16, 0.84, 0.24, 1) both;
+}
+
+.salvage-note.leaving {
+  animation: note-out 0.5s cubic-bezier(0.6, 0, 0.9, 0.4) both;
+}
+
+@keyframes note-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 22px);
+    letter-spacing: 0.34em;
+  }
+}
+
+@keyframes note-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, -18px);
+    letter-spacing: 0.2em;
+  }
 }
 
 .problems {
@@ -685,15 +778,12 @@ body {
 }
 
 .mapscreen-hint {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
+  flex-basis: 100%;
+  justify-content: center;
   color: var(--dim);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  pointer-events: none;
 }
 
 .menu-tabs {
@@ -766,16 +856,11 @@ body {
 
 .mapscreen-go {
   position: absolute;
-  top: 16px;
-  left: 16px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 10px 14px;
-  background: var(--plate);
-  border: 1px solid var(--line);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 2;
 }
 
 .mapscreen-go[hidden] {
@@ -797,10 +882,16 @@ body {
   pointer-events: auto;
 }
 
-.mapscreen-next {
+.mapscreen canvas.mapscreen-marks {
   position: absolute;
-  top: 16px;
-  right: 150px;
+  left: 0;
+  top: 0;
+  height: auto;
+  pointer-events: none;
+}
+
+.mapscreen canvas.pointing {
+  cursor: pointer;
 }
 
 .menu-garage {
@@ -914,4 +1005,413 @@ body {
 .menu-paint[disabled] {
   opacity: 0.45;
   cursor: default;
+}
+
+.title h1,
+.menu h2 {
+  font-family: var(--display);
+}
+
+.menu-tab,
+.choice legend,
+.mapscreen-legend,
+.mapscreen-go,
+.mapscreen-hint,
+.menu-scrap,
+.check,
+.slider-head {
+  font-family: var(--label);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* A key is named in the face it is typed in. */
+.key-button {
+  font: 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+.mapscreen-go {
+  background: rgba(18, 17, 14, 0.94);
+}
+
+.menu h2 {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.title h1 {
+  font-weight: 800;
+}
+
+/* Seven tabs on one line. */
+.menu-tab {
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  padding: 7px 3px;
+}
+
+.fade {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  text-transform: uppercase;
+}
+
+.fade strong {
+  font: 800 44px/1 var(--display);
+  letter-spacing: 0.2em;
+  color: var(--ink);
+}
+
+.fade span {
+  font: 600 14px/1 var(--label);
+  letter-spacing: 0.14em;
+  color: var(--dim);
+}
+
+/* Moved by the compositor, so it keeps going while the page itself is busy building. */
+.fade i {
+  width: min(320px, 60vw);
+  height: 3px;
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%) 0 0 / 40% 100% no-repeat, var(--line);
+  overflow: hidden;
+  position: relative;
+}
+
+.fade i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: var(--accent);
+  animation: fade-run 1.1s linear infinite;
+}
+
+@keyframes fade-run {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.targets {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.target {
+  --size: 46px;
+  --tone: #e6e1d6;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+
+.target[hidden] {
+  display: none;
+}
+
+.target.hostile {
+  --tone: #ec6a45;
+}
+
+/* Four corners of a frame, drawn as one box with its sides cut away. */
+.target i {
+  position: absolute;
+  left: calc(var(--size) / -2);
+  top: calc(var(--size) / -2);
+  width: var(--size);
+  height: var(--size);
+  opacity: 0.55;
+  background:
+    linear-gradient(var(--tone), var(--tone)) 0 0 / 30% 2px,
+    linear-gradient(var(--tone), var(--tone)) 0 0 / 2px 30%,
+    linear-gradient(var(--tone), var(--tone)) 100% 0 / 30% 2px,
+    linear-gradient(var(--tone), var(--tone)) 100% 0 / 2px 30%,
+    linear-gradient(var(--tone), var(--tone)) 0 100% / 30% 2px,
+    linear-gradient(var(--tone), var(--tone)) 0 100% / 2px 30%,
+    linear-gradient(var(--tone), var(--tone)) 100% 100% / 30% 2px,
+    linear-gradient(var(--tone), var(--tone)) 100% 100% / 2px 30%;
+  background-repeat: no-repeat;
+  filter: drop-shadow(0 0 2px rgba(20, 19, 15, 0.8));
+  transform: scale(1.25) rotate(0deg);
+  transition:
+    transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.2),
+    opacity 0.2s ease,
+    width 0.3s ease,
+    height 0.3s ease,
+    left 0.3s ease,
+    top 0.3s ease;
+}
+
+/* Laid on: the frame closes in on it and turns a little as it does. */
+.target.locked i {
+  opacity: 1;
+  transform: scale(0.82) rotate(45deg);
+}
+
+.target.fresh i {
+  transition: none;
+  transform: scale(2.2);
+  opacity: 0;
+}
+
+.target-hull {
+  position: absolute;
+  left: calc(var(--size) / -2);
+  top: calc(var(--size) / 2 + 7px);
+  width: var(--size);
+  height: 3px;
+  background: rgba(20, 19, 15, 0.7);
+  outline: 1px solid rgba(20, 19, 15, 0.7);
+}
+
+.target-hull b {
+  position: absolute;
+  inset: 0;
+  background: var(--tone);
+  transform-origin: left center;
+  transition: transform 0.12s ease-out;
+}
+
+/* What it had before the hit: it follows the bar down a moment later, so the loss is seen. */
+.target-hull b.ghost {
+  background: #fff3d6;
+  opacity: 0.85;
+  transition: transform 0.7s cubic-bezier(0.5, 0, 0.2, 1) 0.25s;
+}
+
+.target.fresh .target-hull b {
+  transition: none;
+}
+
+.target.low .target-hull b:not(.ghost) {
+  background: #ff3b22;
+  animation: target-low 0.5s steps(2, end) infinite;
+}
+
+@keyframes target-low {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.target-label {
+  position: absolute;
+  left: calc(var(--size) / -2);
+  top: calc(var(--size) / 2 + 14px);
+  white-space: pre;
+  font: 600 12px/1 var(--label);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--tone);
+  text-shadow: 0 1px 2px rgba(20, 19, 15, 0.9);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.target.locked .target-label {
+  opacity: 1;
+}
+
+/* Out of view: no frame, only a mark at the edge on the side it is on. */
+.target.off i {
+  width: 12px;
+  height: 12px;
+  left: -6px;
+  top: -6px;
+  background: var(--tone);
+  opacity: 0.9;
+  transform: rotate(45deg) scale(1);
+}
+
+.target.off .target-hull,
+.target.off .target-label {
+  display: none;
+}
+
+.hitmark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  opacity: 0;
+  background:
+    linear-gradient(45deg, transparent 46%, #fff3d6 46% 54%, transparent 54%) 0 0 / 38% 38%,
+    linear-gradient(-45deg, transparent 46%, #fff3d6 46% 54%, transparent 54%) 100% 0 / 38% 38%,
+    linear-gradient(-45deg, transparent 46%, #fff3d6 46% 54%, transparent 54%) 0 100% / 38% 38%,
+    linear-gradient(45deg, transparent 46%, #fff3d6 46% 54%, transparent 54%) 100% 100% / 38% 38%;
+  background-repeat: no-repeat;
+  filter: drop-shadow(0 0 2px rgba(20, 19, 15, 0.9));
+}
+
+.hitmark.lit {
+  animation: hitmark 0.24s ease-out;
+}
+
+.hitmark.lit.kill {
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  filter: drop-shadow(0 0 3px rgba(236, 106, 69, 0.95)) saturate(2);
+  animation: hitmark 0.5s ease-out;
+}
+
+@keyframes hitmark {
+  from {
+    opacity: 1;
+    transform: scale(0.7);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+}
+
+/* The card over a chosen travel point: it rises out of the point, and its outline is drawn round it from one corner. */
+.mapscreen-go-card {
+  position: absolute;
+  left: 0;
+  bottom: 26px;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  min-width: 150px;
+  padding: 11px 14px 12px;
+  background: rgba(18, 17, 14, 0.95);
+  font: 600 14px/1.1 var(--label);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.mapscreen-go-card::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  width: 1px;
+  height: 9px;
+  background: var(--accent);
+}
+
+.mapscreen-go-card svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.mapscreen-go-card rect {
+  x: 0.75px;
+  y: 0.75px;
+  width: calc(100% - 1.5px);
+  height: calc(100% - 1.5px);
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+
+.mapscreen-go-card.shown {
+  animation: go-rise 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+.mapscreen-go-card.shown rect {
+  animation: go-outline 0.95s cubic-bezier(0.65, 0, 0.2, 1) 0.08s forwards;
+}
+
+.mapscreen-go-card.refused {
+  animation: go-refused 0.36s ease;
+}
+
+.mapscreen-go-card.refused rect {
+  stroke: #ec6a45;
+  stroke-dashoffset: 0;
+}
+
+.mapscreen-go-card em {
+  max-width: 240px;
+  white-space: normal;
+  text-align: center;
+  font-style: normal;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: #f0b9a8;
+}
+
+.mapscreen-go-card em[hidden] {
+  display: none;
+}
+
+@keyframes go-rise {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(14px) scale(0.9);
+  }
+}
+
+@keyframes go-outline {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes go-refused {
+  25% {
+    transform: translateX(calc(-50% - 7px));
+  }
+  75% {
+    transform: translateX(calc(-50% + 7px));
+  }
+}
+
+/* The garage is wide, not tall: what is bought down one side, how the car looks down the other. */
+.menu-plate {
+  width: min(680px, calc(100vw - 32px));
+}
+
+.menu-garage {
+  grid-template-columns: 1fr 1fr;
+  column-gap: 22px;
+  align-items: start;
+}
+
+.menu-garage .menu-scrap {
+  grid-column: 1 / -1;
+}
+
+.hud-tilt {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+}
+
+.hud-tilt i {
+  width: 16px;
+  height: 2px;
+  background: currentColor;
+  transition: transform 0.25s ease-out;
+}
+
+.hud-tilt b {
+  min-width: 3.2ch;
+  font-weight: normal;
+}
+
+.hud-tilt.steep {
+  color: var(--accent);
 }

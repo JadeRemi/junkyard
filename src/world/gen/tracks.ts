@@ -1,5 +1,6 @@
 import { stream } from '../../core/rng'
 import { sampleGrid } from './terrain'
+import { WATER, waterNear } from './water'
 import type { Road, Site, Terrain, Track } from './types'
 
 const CELLS = 128
@@ -26,7 +27,9 @@ export function buildTracks(seed: number, terrain: Terrain, roads: Road[], sites
       height[j * CELLS + i] = sampleGrid(terrain, terrain.height, x, z)
       const city = sampleGrid(terrain, terrain.city, x, z)
       const edge = Math.max(Math.abs(x), Math.abs(z)) > size / 2 - 350
-      cost[j * CELLS + i] = city > 0.4 || edge ? Infinity : 1 + city * 6
+      // Water can be forded, but nobody laid a road through it who could go round.
+      const wet = waterNear(terrain, x, z, cell * 0.6) > WATER.dry
+      cost[j * CELLS + i] = city > 0.4 || edge ? Infinity : (1 + city * 6) * (wet ? 14 : 1)
     }
   }
   const joins = new Map<number, { x: number; z: number }>()

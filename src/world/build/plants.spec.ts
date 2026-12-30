@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { MeshArrays } from './boxes'
-import { cactus, creosote, juniper, yucca } from './plants'
+import { cactus, cactusStump, creosote, juniper, juniperStump, yucca } from './plants'
 
 const measure = (m: MeshArrays): { triangles: number; top: number; low: number; wide: number; leaves: number; wood: number; sway: number } => {
   let top = -Infinity
@@ -59,4 +59,21 @@ it('gives a juniper wood and foliage, and leaves a cactus unmoved by the wind', 
   expect(tree.sway).toBeGreaterThan(0.6)
   expect(measure(cactus(177)).sway).toBe(0)
   expect(measure(cactus(177)).wood).toBe(0)
+})
+
+it('leaves a stump of a felled cactus or tree: short, rooted, its break paler than its skin', () => {
+  for (const stump of [cactusStump(177), juniperStump(149)]) {
+    const m = measure(stump)
+    expect(m.top).toBeGreaterThan(0.1)
+    expect(m.top).toBeLessThan(0.3)
+    expect(m.low).toBeLessThan(0)
+    expect(m.wide).toBeLessThan(0.16)
+    expect(m.triangles).toBeLessThan(140)
+    expect(m.sway).toBe(0)
+  }
+  // The flesh in the break of a cactus: leaf-coloured points far lighter in tint than its skin.
+  const cut = cactusStump(177)
+  let flesh = 0
+  for (let i = 0; i < cut.colors!.length; i += 3) if (cut.colors![i + 1] > 0.01 && cut.colors![i + 1] < 0.3) flesh++
+  expect(flesh).toBeGreaterThan(20)
 })

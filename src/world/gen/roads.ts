@@ -1,5 +1,6 @@
 import { stream, type Random } from '../../core/rng'
 import { sampleGrid, valueNoise, type Blob } from './terrain'
+import { WATER, waterNear } from './water'
 import { bankFor, RULES, type Crossing, type Road, type RoadKind, type Terrain } from './types'
 
 type P = [number, number]
@@ -199,6 +200,8 @@ interface Laid {
   width: number
   pts: P[]
   y: Float32Array
+  /** Stations carried over water, with the approaches either side. */
+  bridged: Uint8Array
 }
 
 function lay(kind: RoadKind, closed: boolean, width: number, pts: P[], terrain: Terrain, lift: number, earlier: Laid[], index: number, out: Crossing[]): Laid {
@@ -209,6 +212,22 @@ function lay(kind: RoadKind, closed: boolean, width: number, pts: P[], terrain: 
     ground[i] = sampleGrid(terrain, terrain.height, pts[i][0], pts[i][1])
     target[i] = ground[i] + sampleGrid(terrain, terrain.city, pts[i][0], pts[i][1]) * lift
   }
+  // Over water a highway is a bridge: its surface is held clear of the water, however the smoothing would have it.
+  const need = new Float32Array(n).fill(-Infinity)
+  const bridged = new Uint8Array(n)
+  const wet: number[] = []
+  for (let i = 0; i < n; i++) {
+    const level = waterNear(terrain, pts[i][0], pts[i][1], width / 2 + 34)
+    if (level <= WATER.dry) continue
+    need[i] = level + WATER.bridge
+    target[i] = Math.max(target[i], need[i])
+    wet.push(i)
+    const approach = Math.round(44 / RULES.spacing)
+    for (let k = -approach; k <= approach; k++) {
+      const j = closed ? wrap(i + k, n) : i + k
+      if (j >= 0 && j < n) bridged[j] = 1
+    }
+  }
   const meets: Array<{ station: number; under: number; underStation: number; x: number; z: number }> = []
   earlier.forEach((other, o) => {
     for (const c of crossings(pts, other.pts, closed, other.closed)) meets.push({ station: c.ia, under: o, underStation: c.ib, x: c.x, z: c.z })
@@ -217,8 +236,33 @@ function lay(kind: RoadKind, closed: boolean, width: number, pts: P[], terrain: 
   const raise = new Float32Array(n)
   let y = profile(target, closed, RULES.spacing)
   const reach = Math.round(420 / RULES.spacing)
-  for (let round = 0; round < 6 && meets.length > 0; round++) {
+  // Each stretch over water is lifted as one, by what its worst station lacks.
+  const spans: Array<{ from: number; to: number; lift: number }> = []
+  for (const i of wet) {
+    const last = spans[spans.length - 1]
+    if (last && i - last.to <= 3) last.to = i
+    else spans.push({ from: i, to: i, lift: 0 })
+  }
+  const over = new Float32Array(n)
+  for (let round = 0; round < 6 && (meets.length > 0 || wet.length > 0); round++) {
     let short = false
+    for (const span of spans) {
+      let lacks = 0
+      for (let i = span.from; i <= span.to; i++) lacks = Math.max(lacks, need[i] - y[i])
+      if (lacks <= 0) continue
+      short = true
+      span.lift += lacks * 1.5 + 0.3
+    }
+    over.fill(0)
+    for (const span of spans) {
+      if (span.lift === 0) continue
+      for (let k = span.from - reach; k <= span.to + reach; k++) {
+        const j = closed ? wrap(k, n) : k
+        if (j < 0 || j >= n) continue
+        const out = k < span.from ? span.from - k : k > span.to ? k - span.to : 0
+        over[j] = Math.max(over[j], span.lift * 0.5 * (1 + Math.cos((Math.PI * out) / reach)))
+      }
+    }
     for (const m of meets) {
       const gap = y[m.station] - earlier[m.under].y[m.underStation]
       const want = RULES.clearance + 2.5
@@ -233,11 +277,11 @@ function lay(kind: RoadKind, closed: boolean, width: number, pts: P[], terrain: 
     }
     if (!short) break
     const lifted = new Float32Array(n)
-    for (let i = 0; i < n; i++) lifted[i] = target[i] + raise[i]
+    for (let i = 0; i < n; i++) lifted[i] = target[i] + raise[i] + over[i]
     y = profile(lifted, closed, RULES.spacing)
   }
   for (const m of meets) out.push({ over: index, overStation: m.station, under: m.under, underStation: m.underStation, x: m.x, z: m.z })
-  return { kind, closed, width, pts, y }
+  return { kind, closed, width, pts, y, bridged }
 }
 
 /**
@@ -298,7 +342,7 @@ function finish(laid: Laid, terrain: Terrain): Road {
     road.bank[i] = bankFor(road.curvature[i])
     road.city[i] = sampleGrid(terrain, terrain.city, pts[i][0], pts[i][1])
     const above = laid.y[i] - sampleGrid(terrain, terrain.height, pts[i][0], pts[i][1])
-    road.carriage[i] = above > 7 ? 3 : above > 1.2 ? 1 : above < -1.2 ? 2 : 0
+    road.carriage[i] = above > 7 || laid.bridged[i] ? 3 : above > 1.2 ? 1 : above < -1.2 ? 2 : 0
   }
   return road
 }

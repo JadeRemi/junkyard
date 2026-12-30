@@ -5,9 +5,13 @@ import { cragMaterial, sheerStone } from '../render/materials/stone'
 import { mossy, roadMaterial, surfaceDetail, surfaceMaterial } from '../render/materials/surface'
 import { BoxSoup, joinArrays, type MeshArrays } from '../world/build/boxes'
 import { MODULE, SKINS } from '../world/build/building'
-import { buildCity, LOT } from '../world/build/city'
+import { backBuilding, buildCity, LOT } from '../world/build/city'
 import { buildGround, buildLane, buildRoad, openingsFor, type LaneJoin } from '../world/build/road'
 import { buildSites, PROP_SKINS } from '../world/build/sites'
+import { buildWater } from '../world/build/water'
+import { waterMaterial } from '../render/water'
+import { containerMaterial } from '../render/materials/container'
+import { Containers } from './containers'
 import { clearGrid, strewer } from '../world/gen/scatter'
 import type { WorldData } from '../world/gen/types'
 import { cragSource } from '../world/volume/crag'
@@ -56,6 +60,10 @@ export interface WorldScene {
   breaches: number[]
   /** Buildings gone green, six numbers each (x, foot, z, turn, half depth, half front), and how many leaves the city has. */
   green: { buildings: number[]; leaves: number }
+  /** The shipping containers: drawn round the eye, the loose ones given bodies near the car. */
+  containers: Containers
+  /** Pieces of water drawn. */
+  waters: number
 }
 
 /**
@@ -151,6 +159,7 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     hy: number
     hz: number
     yaw: number
+    rot?: { x: number; y: number; z: number; w: number }
   }
   const sectors = new Map<string, Box[]>()
   const made = new Map<string, RAPIER.Collider[]>()
@@ -180,7 +189,7 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
       if (!list) continue
       made.set(
         key,
-        list.map((b) => physics.createCollider(rapier.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z).setRotation({ x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) }).setFriction(0.5))),
+        list.map((b) => physics.createCollider(rapier.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z).setRotation(b.rot ?? { x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) }).setFriction(0.5))),
       )
     }
   }
@@ -225,9 +234,18 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
         const pieces = mx_noise_float(positionWorld.xz.mul(5.7)).mul(0.5).add(mx_noise_float(positionWorld.xz.mul(19)).mul(0.3)).add(1)
         const fallen = rubble.mul(rubble).mul(pieces).mul(vec3(1.25, 1.12, 1))
         const sheer = sheerStone(broken).albedo
-        const ground = mix(mix(urban, fallen, scree.mul(0.9)), sheer, bare)
+        const dry = mix(mix(urban, fallen, scree.mul(0.9)), sheer, bare)
+        // By water the ground is the water's: damp and dark up the bank, then a strand of the river's own stones,
+        // ragged at its edge, and under the water fine dark silt where it is deep.
+        const shore = attribute('shore', 'float')
+        const ragged = mx_noise_float(positionWorld.xz.mul(0.21)).mul(0.14).add(mx_noise_float(positionWorld.xz.mul(1.3)).mul(0.05))
+        const damp = smoothstep(0.15, 0.9, shore.add(ragged))
+        const strand = smoothstep(0.72, 0.98, shore.add(ragged.mul(1.6)))
+        const silted = smoothstep(1.25, 1.85, shore.add(ragged))
+        const stones = rubble.mul(rubble).mul(pieces).mul(vec3(1.02, 0.98, 0.9)).mul(0.8)
+        const ground = mix(mix(mix(dry, dry.mul(vec3(0.5, 0.47, 0.43)), damp), stones, strand.mul(0.92)), vec3(0.05, 0.047, 0.036), silted.mul(0.85))
         // The dried mud's cracks have no place on a rock face or among fallen stone.
-        return { ...shading, albedo: ground, roughness: mix(shading.roughness, float(0.93), bare), relief: float(1).sub(bare.mul(0.9)).sub(scree.mul(0.6)).clamp(0.08, 1) }
+        return { ...shading, albedo: ground, roughness: mix(mix(shading.roughness, float(0.93), bare), float(0.55), damp.mul(0.7)), relief: float(1).sub(bare.mul(0.9)).sub(scree.mul(0.6)).sub(strand.mul(0.7)).clamp(0.08, 1) }
       },
     }),
   )
@@ -268,17 +286,20 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     const built = buildRoad(road, world.terrain, openings[r])
     add(built.surface, roadMaterial(materials.set('asphalt'), { width: road.width, lanes, laneWidth: 3.75, decays: true }), true, true)
     add(built.structure, concrete, true, true)
-    add(built.piers.arrays(), pier, false, true)
+    const piers = built.piers.arrays()
+    add(piers, pier, false, true)
+    // Piers, abutments, rails and the closed ends of parapets stop a car as the deck does.
+    if (piers.indices.length > 0) mesh(piers.positions, piers.indices)
     if (!built.joints.empty) add(built.joints.arrays(), steel, false, false)
     mesh(built.collision.vertices, built.collision.indices)
   }
 
   // Old roads out to the sites: the same asphalt, narrower, lying on the ground.
-  const lane = roadMaterial(materials.set('asphalt'), { width: 6.5, lanes: 2, laneWidth: 3 })
+  const lane = roadMaterial(materials.set('asphalt'), { width: 6.5, lanes: 2, laneWidth: 3, decays: true })
   lane.polygonOffset = true
   lane.polygonOffsetFactor = -2
   lane.polygonOffsetUnits = -2
-  const street = roadMaterial(materials.set('asphalt'), { width: 9, lanes: 2, laneWidth: 3.6 })
+  const street = roadMaterial(materials.set('asphalt'), { width: 9, lanes: 2, laneWidth: 3.6, decays: true })
   street.polygonOffset = true
   street.polygonOffsetFactor = -2
   street.polygonOffsetUnits = -2
@@ -292,16 +313,50 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
   ]
   // Lanes are many and short; drawn one by one they would cost a draw each. They are gathered by district.
   const DISTRICT = 768
-  for (const { kind, list, material } of lanes) {
+  // Which ends of lanes meet nothing: every point of every lane and highway is put in squares, and an end with no
+  // point of another lane or of a highway near it is a loose one — the tarmac there runs out, it is not cut off.
+  const MEET = 24
+  const met = new Map<string, number[]>()
+  const note = (x: number, z: number, owner: number): void => {
+    const key = `${Math.floor(x / MEET)},${Math.floor(z / MEET)}`
+    const held = met.get(key)
+    if (held) held.push(x, z, owner)
+    else met.set(key, [x, z, owner])
+  }
+  lanes.forEach(({ list }, l) => list.forEach((one, index) => {
+    // Between its stations too, a few metres apart: another lane may end against its side, between two of them.
+    for (let i = 0; i < one.count; i++) {
+      note(one.x[i], one.z[i], l * 100000 + index)
+      if (i + 1 === one.count) continue
+      const pieces = Math.ceil(Math.hypot(one.x[i + 1] - one.x[i], one.z[i + 1] - one.z[i]) / 6)
+      for (let p = 1; p < pieces; p++) note(one.x[i] + ((one.x[i + 1] - one.x[i]) * p) / pieces, one.z[i] + ((one.z[i + 1] - one.z[i]) * p) / pieces, l * 100000 + index)
+    }
+  }))
+  world.roads.forEach((road) => {
+    for (let i = 0; i < road.count; i++) note(road.x[i], road.z[i], -1)
+  })
+  const alone = (x: number, z: number, owner: number): boolean => {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const held = met.get(`${Math.floor(x / MEET) + dx},${Math.floor(z / MEET) + dz}`)
+        if (!held) continue
+        for (let k = 0; k < held.length; k += 3) if (held[k + 2] !== owner && Math.hypot(held[k] - x, held[k + 1] - z) < (held[k + 2] < 0 ? 30 : 16)) return false
+      }
+    }
+    return true
+  }
+  for (const [l, { kind, list, material }] of lanes.entries()) {
     const surfaces = new Map<string, MeshArrays[]>()
     const walls: MeshArrays[] = []
     list.forEach((one, index) => {
       const joins: LaneJoin[] = world.exits.filter((e) => e.kind === kind && e.lane === index).map((e) => ({ end: e.end, road: world.roads[e.road], station: e.station }))
-      const built = buildLane(one, world.terrain, joins)
+      const last = one.count - 1
+      const built = buildLane(one, world.terrain, joins, [alone(one.x[0], one.z[0], l * 100000 + index), alone(one.x[last], one.z[last], l * 100000 + index)])
       const mid = Math.floor(one.count / 2)
       const key = `${Math.floor(one.x[mid] / DISTRICT)},${Math.floor(one.z[mid] / DISTRICT)}`
       if (!surfaces.has(key)) surfaces.set(key, [])
-      surfaces.get(key)!.push(built.surface)
+      // A lane that lies wholly under a highway has no ribbon of its own, and nothing to say of its wear.
+      if (built.surface.indices.length > 0) surfaces.get(key)!.push(built.surface)
       if (built.sides.indices.length > 0) walls.push(built.sides)
       if (built.collision.indices.length > 0) mesh(built.collision.vertices, built.collision.indices)
       const reach = Math.ceil((one.width / 2 + 1) / PAVED)
@@ -317,7 +372,7 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
         }
       }
     })
-    for (const parts of surfaces.values()) add(joinArrays(parts), material, true, false)
+    for (const parts of surfaces.values()) if (parts.length > 0) add(joinArrays(parts), material, true, false)
     if (walls.length > 0) add(joinArrays(walls), concrete, true, true)
   }
 
@@ -361,6 +416,27 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     const patches = new Mesh(g, broken)
     patches.renderOrder = 3
     group.add(patches)
+  }
+
+  // Water: every river and lake, one material, a few pieces each.
+  const wet = buildWater(world.terrain, world.water)
+  const waters: Mesh[] = []
+  if (wet.length > 0) {
+    const surface = waterMaterial()
+    for (const piece of wet) {
+      const g = new BufferGeometry()
+      g.setAttribute('position', new BufferAttribute(piece.positions, 3))
+      g.setAttribute('depth', new BufferAttribute(piece.depths, 1))
+      g.setAttribute('flow', new BufferAttribute(piece.flows, 3))
+      g.setIndex(new BufferAttribute(piece.indices, 1))
+      g.computeVertexNormals()
+      g.computeBoundingSphere()
+      const sheet = new Mesh(g, surface)
+      sheet.receiveShadow = true
+      sheet.renderOrder = 2
+      group.add(sheet)
+      waters.push(sheet)
+    }
   }
 
   await progress('City', 0.45)
@@ -463,6 +539,14 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
   // Every part of a building that comes down to the ground is solid.
   for (const s of city.solids) box(s)
   const breaches: number[] = []
+  cityLod.detailer = {
+    build: backBuilding,
+    mesh: (skin, soup) => add(soup.arrays(), skins.get(skin)!, false, true),
+    drop: (mesh) => {
+      group.remove(mesh)
+      ;(mesh as Mesh).geometry.dispose()
+    },
+  }
   const creeperLeaf = scrubMaterial({ ...creeper, wind: 0.07 })
   let leaves = 0
   for (let c = 0; c < chunks.length; c++) {
@@ -474,6 +558,14 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
       const mesh = arrays ? add(arrays, skins.get(skin)!, false, true) : null
       if (mesh) near.push(mesh)
     }
+    const masses: Mesh[] = []
+    for (const skin of SKINS) {
+      const mesh = chunks[c].back[skin].empty ? null : add(chunks[c].back[skin].arrays(), skins.get(skin)!, false, true)
+      if (mesh) masses.push(mesh)
+    }
+    const backLots = new Float32Array(chunks[c].backLots)
+    chunks[c].back = emptySoups
+    chunks[c].backLots = []
     const leafy: Array<{ x: number; z: number; mesh: Mesh }> = []
     for (const held of chunks[c].leaves.values()) {
       const mesh = add(held.soup.arrays(), creeperLeaf, false, false)
@@ -482,7 +574,7 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
       leafy.push({ x: held.x, z: held.z, mesh })
     }
     chunks[c].leaves.clear()
-    cityLod.add(chunks[c].x, chunks[c].z, 192 + 70, roofs.get(`${Math.floor(chunks[c].x / 384)},${Math.floor(chunks[c].z / 384)}`) ?? 600, near, chunks[c].far.empty ? null : add(chunks[c].far.arrays(), skins.get('facade')!, false, true), leafy)
+    cityLod.add(chunks[c].x, chunks[c].z, 192 + 70, roofs.get(`${Math.floor(chunks[c].x / 384)},${Math.floor(chunks[c].z / 384)}`) ?? 600, near, chunks[c].far.empty ? null : add(chunks[c].far.arrays(), skins.get('facade')!, false, true), leafy, masses, backLots)
     // The boxes a chunk was built from are done with once its meshes exist: tens of millions of numbers, let go.
     chunks[c].parts = emptySoups
     chunks[c].far = emptySoup
@@ -498,6 +590,8 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
   await progress('Wastes', 0.9)
   for (const s of sites.solids) box({ x: s.x, y: s.y, z: s.z, hx: s.sx / 2, hy: s.sy / 2, hz: s.sz / 2, yaw: s.yaw })
   const loose = new LooseProps(group, physics, rapier, [...sites.loose, ...city.loose], materials)
+  const containers = new Containers(world.containers, containerMaterial(), physics, rapier, box)
+  group.add(containers.group)
   await progress('Wastes', 1)
 
   return {
@@ -507,6 +601,7 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
       solidOn = on
       focus(Number(at.split(',')[0] || 0) * SECTOR, Number(at.split(',')[1] || 0) * SECTOR, true)
       loose.enable(on)
+      containers.enable(on)
       scatter.enable(on)
       crags.enable(on)
     },
@@ -535,6 +630,8 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     places: { crossings: city.crossings.map((c) => ({ x: c.x, y: c.y, z: c.z })), bridges: city.bridges.map((b) => ({ x: b.x, z: b.z, top: b.top, under: b.under })) },
     breaches,
     green: { buildings: city.green, leaves },
+    waters: waters.length,
+    containers,
     probe: () => {
       // Destroys the level's collision a group at a time and times the physics after each: finds what a step is spent on.
       const time = (): number => {

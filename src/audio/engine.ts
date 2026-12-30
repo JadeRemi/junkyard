@@ -1,6 +1,7 @@
 import { random } from '../core/rng'
 import { doppler, easeBlocked, layers, loudness, muffle, steal, vary, type Claim } from './mix'
-import { SOUND_NAMES, SOUNDS, type Bus, type SoundDef, type SoundName } from './sounds'
+import { RECORDED, SOUND_NAMES, SOUNDS, type Bus, type SoundDef, type SoundName } from './sounds'
+import { synthesize } from './synth'
 
 export interface Place {
   x: number
@@ -23,6 +24,15 @@ export interface Ears extends Place {
 
 /** Most one-off sounds heard at once; one more, and the least worth hearing is given up. */
 const VOICES = 28
+/** Puts a placed sound where it is: by its parameters where the browser has them, by the older call where it has not. */
+function place(panner: PannerNode, at: { x: number; y: number; z: number }): void {
+  if (panner.positionX) {
+    panner.positionX.value = at.x
+    panner.positionY.value = at.y
+    panner.positionZ.value = at.z
+  } else panner.setPosition(at.x, at.y, at.z)
+}
+
 /** Sounds with a place whose line to the listener is looked at each frame, for whether something solid is in it. */
 const LOOKED_AT = 3
 
@@ -105,9 +115,7 @@ export class Loop {
       voice.gain.gain.linearRampToValueAtTime(heard * through.gain * (mix ? mix[k].gain : 1), soon)
       voice.source.playbackRate.linearRampToValueAtTime(Math.min(4, Math.max(0.25, rate * (mix ? mix[k].rate : 1))), soon)
       voice.filter.frequency.linearRampToValueAtTime(through.cutoff, soon)
-      if (voice.panner && this.where) voice.panner.positionX.value = this.where.x
-      if (voice.panner && this.where) voice.panner.positionY.value = this.where.y
-      if (voice.panner && this.where) voice.panner.positionZ.value = this.where.z
+      if (voice.panner && this.where) place(voice.panner, this.where)
     })
   }
 
@@ -134,6 +142,8 @@ export class SoundEngine {
   /** Files asked for and not found: these sounds are silent. */
   readonly missing: string[] = []
   loaded = 0
+  /** Sounds made by the game itself, for want of a recording. */
+  made = 0
   private context: AudioContext | null = null
   private master: GainNode | null = null
   private readonly buses = new Map<Bus, GainNode>()
@@ -200,19 +210,31 @@ export class SoundEngine {
   private async load(context: AudioContext): Promise<void> {
     const files = new Set<string>()
     for (const name of SOUND_NAMES) for (const file of SOUNDS[name].files) files.add(file)
-    await Promise.all(
-      [...files].map(async (file) => {
+    for (const file of files) {
+      if (RECORDED.includes(file)) {
         try {
           const reply = await fetch(`${this.base}${file}`)
           // A page served in place of a missing file is not a recording.
           if (!reply.ok || (reply.headers.get('content-type') ?? '').includes('text/html')) throw new Error('not there')
           this.buffers.set(file, await context.decodeAudioData(await reply.arrayBuffer()))
           this.loaded++
+          continue
         } catch {
-          this.missing.push(file)
+          // Falls through to being made here.
         }
-      }),
-    )
+      }
+      const made = synthesize(file, context.sampleRate)
+      if (!made) {
+        this.missing.push(file)
+        continue
+      }
+      const buffer = context.createBuffer(1, made.length, context.sampleRate)
+      buffer.copyToChannel(made as Float32Array<ArrayBuffer>, 0)
+      this.buffers.set(file, buffer)
+      this.made++
+      // A breath between each, so making sixty sounds does not hold the picture still.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
     this.missing.sort()
   }
 
@@ -274,9 +296,7 @@ export class SoundEngine {
       panner.panningModel = 'HRTF'
       panner.distanceModel = 'linear'
       panner.rolloffFactor = 0
-      panner.positionX.value = at.x
-      panner.positionY.value = at.y
-      panner.positionZ.value = at.z
+      place(panner, at)
       gain.connect(panner)
       panner.connect(this.buses.get(def.bus)!)
     } else gain.connect(this.buses.get(def.bus)!)
@@ -319,15 +339,21 @@ export class SoundEngine {
     const context = this.context
     if (!context || !this.enabled) return
     const l = context.listener
-    l.positionX.value = ears.x
-    l.positionY.value = ears.y
-    l.positionZ.value = ears.z
-    l.forwardX.value = ears.fx
-    l.forwardY.value = ears.fy
-    l.forwardZ.value = ears.fz
-    l.upX.value = ears.ux
-    l.upY.value = ears.uy
-    l.upZ.value = ears.uz
+    // Firefox has no settable listener parameters, only the older two calls; the others have both.
+    if (l.positionX) {
+      l.positionX.value = ears.x
+      l.positionY.value = ears.y
+      l.positionZ.value = ears.z
+      l.forwardX.value = ears.fx
+      l.forwardY.value = ears.fy
+      l.forwardZ.value = ears.fz
+      l.upX.value = ears.ux
+      l.upY.value = ears.uy
+      l.upZ.value = ears.uz
+    } else {
+      l.setPosition(ears.x, ears.y, ears.z)
+      l.setOrientation(ears.fx, ears.fy, ears.fz, ears.ux, ears.uy, ears.uz)
+    }
 
     // One-off sounds: followed through their distance and whatever comes between, and dropped when they have ended.
     for (const voice of [...this.voices]) {

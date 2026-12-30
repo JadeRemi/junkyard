@@ -25,12 +25,16 @@ export const OPTIONS = {
   manualGears: toggle(false),
   units: oneOf('kmh', ['kmh', 'mph'] as const),
   mapTurns: toggle(true),
+  /** Whether the car's place is written under the minimap. */
+  coords: toggle(true),
   /** Whether a travel point must be driven to before it can be travelled to. Off: all are known from the start. */
   travelFound: toggle(false),
-  /** What is bolted to the car. Free to fit for now; to be earned once there is a garage. */
-  bullBar: toggle(false),
-  chains: toggle(false),
-  jet: toggle(false),
+  /** Whether the map shows only what the car has been near. */
+  fog: toggle(true),
+  /** Which of the upgrades that are owned are on the car. */
+  barOn: toggle(true),
+  chainsOn: toggle(true),
+  jetOn: toggle(true),
   /** The colour the car is painted, and which body parts are on it; only what is owned shows. */
   paint: oneOf('grey', ['grey', 'sand', 'olive', 'oxide', 'signal', 'night', 'bone', 'black'] as const),
   rack: toggle(false),

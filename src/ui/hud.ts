@@ -15,6 +15,10 @@ export class Hud {
   private readonly gunRounds = document.createElement('span')
   private readonly gunHeat = document.createElement('i')
   private readonly gunLock = document.createElement('span')
+  private readonly tilt = document.createElement('span')
+  private readonly tiltBar = document.createElement('i')
+  private readonly tiltText = document.createElement('b')
+  private tilted = NaN
   /** Whether the jet is fitted: its gauge is shown only then. */
   jetFitted = false
   private shown = ''
@@ -42,7 +46,10 @@ export class Hud {
     this.abs.textContent = 'ABS'
     this.traction.textContent = 'TC'
     this.clock.className = 'hud-clock'
-    lamps.append(this.abs, this.traction, this.clock)
+    // How the car lies nose to tail: a short bar that tips as the car does, and the angle in degrees.
+    this.tilt.className = 'hud-tilt'
+    this.tilt.append(this.tiltBar, this.tiltText)
+    lamps.append(this.abs, this.traction, this.tilt, this.clock)
     this.jetBar.className = 'hud-jet'
     this.jetBar.hidden = true
     this.jet.className = 'hud-jet-fill'
@@ -62,17 +69,25 @@ export class Hud {
     this.root.hidden = !visible
   }
 
-  update(t: Telemetry, clock: string, gun?: { rounds: number; heat: number; hot: boolean; locked: boolean; raised: boolean }): void {
+  update(t: Telemetry, clock: string, gun?: { rounds: number; heat: number; hot: boolean; locked: boolean; raised: boolean; loaded?: number; reloading?: number }, grade = 0): void {
     if (this.root.hidden) return
+    const degrees = Math.round(grade)
+    if (degrees !== this.tilted) {
+      this.tilted = degrees
+      this.tiltText.textContent = `${degrees > 0 ? '+' : degrees < 0 ? '−' : ''}${Math.abs(degrees)}°`
+      this.tiltBar.style.transform = `rotate(${-Math.max(-45, Math.min(45, degrees))}deg)`
+      this.tilt.classList.toggle('steep', Math.abs(degrees) >= 15)
+    }
     // The gun, while its mount is up: rounds on the belt, how hot the barrel is, and whether it is laid on something.
     const shown = gun?.raised ?? false
     if (this.gunRow.hidden === shown) this.gunRow.hidden = !shown
     if (gun && shown) {
-      const rounds = String(gun.rounds)
+      // What is in the box on the gun, and what is on board behind it.
+      const rounds = `${gun.loaded ?? gun.rounds} / ${gun.rounds - (gun.loaded ?? 0)}`
       if (this.gunRounds.textContent !== rounds) this.gunRounds.textContent = rounds
       this.gunHeat.style.transform = `scaleX(${gun.heat.toFixed(3)})`
       this.gunRow.classList.toggle('hot', gun.hot)
-      const lock = gun.hot ? 'HOT' : gun.locked ? 'LOCK' : ''
+      const lock = gun.hot ? 'HOT' : (gun.reloading ?? 0) > 0 ? 'LOADING' : gun.locked ? 'LOCK' : ''
       if (this.gunLock.textContent !== lock) this.gunLock.textContent = lock
     }
     if (this.clock.textContent !== clock) this.clock.textContent = clock

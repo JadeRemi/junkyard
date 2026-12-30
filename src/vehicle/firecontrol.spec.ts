@@ -78,21 +78,39 @@ it('runs the belt down and the barrel up, shuts down when hot and comes back whe
   expect(gun.overheated).toBe(true)
   gun.cool(3)
   expect(gun.overheated).toBe(false)
-  // Short bursts with a breath between cost no shutdown, only rounds.
+  // Short bursts with a breath between cost no shutdown, only rounds — and a pause each time the box runs out.
   const careful = new Magazine()
-  for (let k = 0; k < 30; k++) {
-    for (let s = 0; s < 8; s++) {
+  let changes = 0
+  for (let k = 0; k < 200 && careful.rounds > 0; k++) {
+    for (let n = 0; n < 8; n++) {
+      const was = careful.changing
       careful.fire(1)
+      if (was === 0 && careful.changing > 0) {
+        changes++
+        // Nothing leaves while the box is being changed; when it has been, the gun is fed again.
+        expect(careful.ready).toBe(false)
+        expect(careful.fire(1)).toBe(0)
+        careful.cool(FIRE.reload * 0.5)
+        expect(careful.reloading).toBeCloseTo(0.5, 5)
+        careful.cool(FIRE.reload * 0.5 + 0.01)
+        expect(careful.loaded).toBe(Math.min(FIRE.box, careful.rounds))
+      }
       careful.cool(1 / GUN.rate)
     }
     careful.cool(1.2)
     expect(careful.overheated).toBe(false)
   }
+  expect(changes).toBe(Math.ceil(FIRE.belt / FIRE.box) - 1)
   expect(careful.rounds).toBe(0)
   expect(careful.ready).toBe(false)
   expect(careful.load(FIRE.refill)).toBe(FIRE.refill)
   expect(careful.load(10_000)).toBe(FIRE.belt - FIRE.refill)
   expect(careful.rounds).toBe(FIRE.belt)
+  // Rounds put on an empty gun are loaded by themselves, after the same pause.
+  expect(careful.ready).toBe(false)
+  careful.cool(FIRE.reload + 0.01)
+  expect(careful.ready).toBe(true)
+  expect(careful.loaded).toBe(FIRE.box)
 })
 
 it('keeps scrap and what was bought with it, at the prices the config gives', () => {

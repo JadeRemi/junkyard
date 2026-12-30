@@ -25,7 +25,7 @@ export interface Clear {
   taken: Uint8Array
 }
 
-export function clearGrid(world: Pick<WorldData, 'size' | 'roads' | 'tracks' | 'streets' | 'sites'>): Clear {
+export function clearGrid(world: Pick<WorldData, 'size' | 'roads' | 'tracks' | 'streets' | 'sites'> & { terrain?: Terrain; containers?: WorldData['containers'] }): Clear {
   const cells = Math.ceil(world.size / SCATTER.clear)
   const taken = new Uint8Array(cells * cells)
   const disc = (x: number, z: number, radius: number): void => {
@@ -47,6 +47,18 @@ export function clearGrid(world: Pick<WorldData, 'size' | 'roads' | 'tracks' | '
   for (const lane of world.tracks) for (let i = 0; i < lane.count; i++) disc(lane.x[i], lane.z[i], lane.width / 2 + 2.5)
   for (const lane of world.streets) for (let i = 0; i < lane.count; i++) disc(lane.x[i], lane.z[i], lane.width / 2 + 3.5)
   for (const site of world.sites) disc(site.x, site.z, site.radius + 5)
+  // Nor under a steel box: a few discs along each one's length.
+  for (const box of world.containers ?? []) {
+    const reach = box.long ? 5 : 2.2
+    for (let along = -reach; along <= reach + 0.01; along += reach / (box.long ? 2 : 1)) disc(box.x + Math.cos(box.yaw) * along, box.z - Math.sin(box.yaw) * along, 2.3)
+  }
+  // Nothing is rooted in a bed or lies under water.
+  const water = world.terrain?.water
+  if (water && world.terrain) {
+    const n = world.terrain.resolution
+    const cell = world.size / (n - 1)
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (water[j * n + i] > -1e5) disc(i * cell - world.size / 2, j * cell - world.size / 2, cell)
+  }
   return { cells, taken }
 }
 

@@ -138,6 +138,13 @@ export function buildRamps(roads: Road[], crossings: Crossing[], terrain: Terrai
           const h2 = Math.atan2(road.x[k + 1] - road.x[k], road.z[k + 1] - road.z[k])
           road.curvature[k] = Math.atan2(Math.sin(h2 - h1), Math.cos(h2 - h1)) / RAMP.spacing
         }
+        // Sand lies on a slip road as it lies on the highway it leaves and the one it joins: as deep as theirs where it
+        // runs beside each, thinning away from them. Clean tarmac beside a drifted highway would end at a line.
+        const sandAt = (of: Road, station: number): number => of.sand[((Math.round(station) % of.count) + of.count) % of.count]
+        const sandFrom = sandAt(under, leave)
+        const sandTo = sandAt(over, join)
+        const fade = RAMP.lead * 2 + 14
+        for (let k = 0; k < n; k++) road.sand[k] = Math.max(sandFrom * Math.max(0, 1 - k / fade), sandTo * Math.max(0, 1 - (n - 1 - k) / fade))
         const index = roads.length + ramps.length
         ramps.push(road)
         const half = RAMP.lead / 2

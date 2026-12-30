@@ -81,6 +81,9 @@ it('mixes the recordings either side of a speed at constant power, each played o
     })
   }
   expect(layers(2600, at)[1]).toEqual({ gain: 1, rate: 1 })
+  // A layer that is not heard is still at its own pitch: nothing slides when it comes in.
+  for (const rpm of [900, 3000, 6100, 6300, 7000]) layers(rpm, at).forEach((m, k) => expect(m.rate).toBeCloseTo(rpm / at[k], 9))
+  expect(Math.abs(layers(6199, at)[2].rate - layers(6201, at)[2].rate)).toBeLessThan(0.001)
   expect(layers(3400, at)[1].gain).toBeCloseTo(layers(3400, at)[2].gain, 6)
   expect(layers(500, [])).toEqual([])
 })

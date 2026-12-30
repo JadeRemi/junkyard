@@ -99,7 +99,6 @@ export function buildGreebles(hull: Hull, f: Finishes, axles: number[], track: n
       const z = -1.5 + k * 0.075
       kit.box(f.composite, 0.3, 0.012, 0.05, side * 0.36, deck(z) + 0.012, z, slope(z) - 0.5)
     }
-    kit.box(f.dark, 0.33, 0.008, 0.56, side * 0.36, deck(-1.27) + 0.003, -1.27, slope(-1.27))
     kit.rod(f.metal, 0.016, 0.03, side * 0.5, deck(noseZ + 0.42) + 0.012, noseZ + 0.42, 'y', 8)
     kit.rod(f.dark, 0.006, 0.06, side * 0.5, deck(noseZ + 0.42) + 0.03, noseZ + 0.42, 'x', 6)
     kit.box(f.dark, 0.03, 0.012, 0.02, side * 0.22, deck(-0.86) + 0.008, -0.86)
@@ -108,7 +107,7 @@ export function buildGreebles(hull: Hull, f: Finishes, axles: number[], track: n
       kit.rod(f.metal, 0.007, 0.008, side * (hullAt(hull, z).w - 0.17), deck(z) - 0.012, z, 'y', 6)
     }
   }
-  kit.box(f.composite, 0.34, 0.05, 0.62, 0, deck(-1.05) + 0.02, -1.05, slope(-1.05))
+  kit.box(f.composite, 0.3, 0.03, 0.5, 0, deck(-1.05) + 0.012, -1.05, slope(-1.05))
   kit.box(f.dark, 0.3, 0.04, 0.03, 0, deck(-1.36) + 0.022, -1.36, slope(-1.36))
   for (let k = 0; k < 5; k++) kit.box(f.metal, 0.006, 0.034, 0.012, -0.12 + k * 0.06, deck(-1.37) + 0.022, -1.372, slope(-1.37))
 
@@ -173,7 +172,7 @@ export function buildGreebles(hull: Hull, f: Finishes, axles: number[], track: n
     kit.box(f.composite, 0.03, 0.09, 0.12, out(1.72, 0.008), hull.belt - 0.13, 1.72)
     // Round each arch: a fastener per block, and a mud flap behind the tyre.
     for (const axle of axles) {
-      const r = radius + 0.07
+      const r = radius + 0.135
       for (let i = 0; i < 9; i++) {
         const a = Math.PI * (0.1 + (i / 8) * 0.8)
         kit.rod(f.metal, 0.009, 0.012, side * (hull.half + 0.035), hull.floor + 0.02 + radius - 0.16 + Math.sin(a) * r, axle + Math.cos(a) * r, 'x', 6)

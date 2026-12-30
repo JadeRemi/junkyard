@@ -104,7 +104,8 @@ it('ramps a street from the ground up to the deck, never steeper than one in eig
   const exit = world.exits.find((e) => e.kind === 'street' && e.end === 0)!
   const street = world.streets[exit.lane]
   const road = world.roads[exit.road]
-  const built = buildLane(street, world.terrain, [{ end: 0, road, station: exit.station }])
+  // Its far end is taken as meeting another street: an end that meets nothing runs down into the ground, which is another matter.
+  const built = buildLane(street, world.terrain, [{ end: 0, road, station: exit.station }], [false, false])
   const p = built.surface.positions
   // The first edge drawn is at the deck; the last lies on the ground.
   expect(Math.abs(p[1] - road.y[exit.station])).toBeLessThan(0.2)

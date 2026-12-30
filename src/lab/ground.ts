@@ -58,6 +58,7 @@ export class GroundTiles {
     geometry.setAttribute('normal', new BufferAttribute(arrays.normals, 3))
     geometry.setAttribute('uv', new BufferAttribute(arrays.uvs, 2))
     if (arrays.colors) geometry.setAttribute('color', new BufferAttribute(arrays.colors, 3))
+    geometry.setAttribute('shore', new BufferAttribute(arrays.shores ?? new Float32Array(arrays.positions.length / 3), 1))
     geometry.setIndex(new BufferAttribute(arrays.indices, 1))
     const mesh = new Mesh(geometry, this.material)
     mesh.receiveShadow = true

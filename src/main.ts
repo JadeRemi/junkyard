@@ -14,6 +14,7 @@ import { MapScreen } from './ui/map'
 import { drawMap } from './ui/mapdraw'
 import { Menu } from './ui/menu'
 import { Minimap } from './ui/minimap'
+import { TargetMarks } from './ui/targets'
 import { Notice } from './ui/notice'
 import { PadNav } from './ui/padnav'
 import { Bindings } from './core/bindings'
@@ -21,11 +22,17 @@ import { Problems } from './ui/problems'
 import { SalvageReadout } from './ui/salvage'
 import { mountPanel } from './ui/panel'
 import { Title } from './ui/title'
+import { Fog, fogPicture } from './game/fog'
 import { sampleGrid } from './world/gen/terrain'
+import { WATER, waterAt } from './world/gen/water'
 
 /** What automated runs drive the game through. */
 interface Debug {
   readonly frame: number
+  fog(): { share: number; shown: boolean }
+  water(): { rivers: Array<{ x: number; z: number; level: number; fx: number; fz: number; width: number; riffle: number[]; pool: number[] }>; lakes: Array<{ x: number; z: number; level: number; radius: number }>; bridge: number[] | null; pieces: number }
+  wading(): { depth: number; afloat: number; stalled: boolean; speed: number }
+  containers(): { counts: { squares: number; full: number; bodies: number; boxes: number }; yard: number[] | null; single: number[] | null; open: number[] | null }
   set(patch: Partial<LabState>): void
   view(position: [number, number, number], target: [number, number, number]): void
   panel(visible: boolean): void
@@ -75,6 +82,19 @@ interface Debug {
   crags(): { drawn: number; solid: number; waiting: number; triangles: number }
   largestStrewn(): { rock: number[] | null; shrub: number[] | null }
   plant(kind: number): number[] | null
+  /** Turns the nearest drones on the car and says how the fight stands: marks on screen and each one's hull. */
+  fight(): { marks: number; hostile: number; hull: number[] }
+  /** Hits the nearest hostile drone as rounds from the car's gun would, `rounds` times; says what is left of it. */
+  shootNearest(rounds: number): { share: number; state: string; alive: boolean } | null
+  fire(on: boolean): void
+  cityDetail(): number
+  burning(): { parcels: number; fires: number; shocks: number; shove: number }
+  explode(kg: number, metres: number): void
+  loot(): number[]
+  collect(key: number): void
+  ramPlant(kind: number): number
+  roadEnd(): { x: number; y: number; z: number; ax: number; az: number } | null
+  say(text: string): void
   green(): { buildings: number[]; leaves: number; drawn: number }
   eye(): { x: number; y: number; z: number }
   strewn(): { rocks: number; shrubs: number; tufts: number; solid: number; squares: number }
@@ -122,11 +142,11 @@ async function boot(): Promise<void> {
   const adapter = PARAMS.forceWebGL || !gpu ? null : await gpu.requestAdapter().catch(() => null)
   surfaceDetail.level = !adapter || asked === 'low' ? 'lean' : 'full'
   const lab = await Lab.create(canvas, world, async (stage, share) => {
-    loading.set(stage, 0.12 + share * 0.82)
+    loading.set(stage, 0.12 + share * 0.68)
     await breathe()
   })
 
-  loading.set('Map', 0.96)
+  loading.set('Map', 0.82)
   await breathe()
   const loop = world.roads[0]
   const map = drawMap(world, lab.lots)
@@ -158,13 +178,30 @@ async function boot(): Promise<void> {
   const markTravel = (): void => {
     mapScreen.travel = minimap.travel = lab.travel.points.map((p) => ({ id: p.id, x: p.x, z: p.z, label: p.by === 'site' ? SITE_LABELS[world.sites[p.site].type] : 'Crossing', known: lab.travel.known(p.id) }))
   }
+  // Fog of war: what the car has been near, kept per world seed, laid over both maps.
+  const fog = new Fog(world.size)
+  const fogKept = `junkyard.fog.${world.seed}`
+  fog.restore(store?.getItem(fogKept) ?? null)
+  const fogSheet = document.createElement('canvas')
+  let fogDrawn = -1
+  let fogSaved = 0
+  let fogWritten = fog.version
+  const showFog = (on: boolean): void => {
+    if (on && fogDrawn !== fog.version) {
+      fogPicture(fog, fogSheet)
+      fogDrawn = fog.version
+    }
+    mapScreen.fog = minimap.fog = on ? fogSheet : null
+  }
   const options = new Settings(OPTIONS, store, 'junkyard.options')
   const applyOptions = (): void => {
     const o = options.values
-    lab.configure({ quality: o.quality, frameLimit: o.frameLimit === 'off' ? 0 : Number(o.frameLimit), dynamicResolution: o.holdFrameRate, renderScale: o.renderScale, brightness: o.brightness, contrast: o.contrast, motionBlur: o.motionBlur, abs: o.abs, traction: o.traction, stability: o.stability, manualGears: o.manualGears, mph: o.units === 'mph', dayMinutes: o.dayLength === 'off' ? 0 : Number(o.dayLength), bullBar: o.bullBar && lab.wallet.owns('bullBar'), chains: o.chains && lab.wallet.owns('chains'), jet: o.jet && lab.wallet.owns('jet'), temporal: o.antialias === 'temporal', reflections: o.reflections, paint: (lab.wallet.has(`paint:${o.paint}`) ? PAINTS.find((p) => p.id === o.paint) : PAINTS[0])!.hex, body: Object.fromEntries(BODY_PARTS.map((part) => [part, o[part] && lab.wallet.has(`body:${part}`)])) })
+    lab.configure({ quality: o.quality, frameLimit: o.frameLimit === 'off' ? 0 : Number(o.frameLimit), dynamicResolution: o.holdFrameRate, renderScale: o.renderScale, brightness: o.brightness, contrast: o.contrast, motionBlur: o.motionBlur, abs: o.abs, traction: o.traction, stability: o.stability, manualGears: o.manualGears, mph: o.units === 'mph', dayMinutes: o.dayLength === 'off' ? 0 : Number(o.dayLength), bullBar: o.barOn && lab.wallet.owns('bullBar'), chains: o.chainsOn && lab.wallet.owns('chains'), jet: o.jetOn && lab.wallet.owns('jet'), temporal: o.antialias === 'temporal', reflections: o.reflections, paint: (lab.wallet.has(`paint:${o.paint}`) ? PAINTS.find((p) => p.id === o.paint) : PAINTS[0])!.hex, body: Object.fromEntries(BODY_PARTS.map((part) => [part, o[part] && lab.wallet.has(`body:${part}`)])) })
     minimap.turns = o.mapTurns
+    minimap.coords = o.coords
     lab.sound.engine.volume = o.volume
     lab.travel.revealed = !o.travelFound
+    showFog(o.fog)
     markTravel()
     lab.set({ weather: o.weather })
   }
@@ -173,6 +210,7 @@ async function boot(): Promise<void> {
 
   // Finds: kept per world seed, shown on both maps and in a readout beside the dials.
   const readout = new SalvageReadout(document.body)
+  const targets = new TargetMarks(document.body)
   const kept = `junkyard.finds.${world.seed}`
   try {
     lab.restoreSalvage(JSON.parse(store?.getItem(kept) ?? 'null'))
@@ -194,11 +232,22 @@ async function boot(): Promise<void> {
   // Going to a point: the screen goes dark, the car is moved and what is round it made ready, and it comes back.
   const fade = document.createElement('div')
   fade.className = 'fade'
+  // What the dark screen says while the place is made ready: where to, and a bar that keeps moving so it is seen to be alive.
+  const fadeName = document.createElement('strong')
+  const fadeNote = document.createElement('span')
+  fadeNote.textContent = 'Making the place ready'
+  const fadeBar = document.createElement('i')
+  fade.append(fadeName, fadeNote, fadeBar)
   document.body.append(fade)
   let travelling = false
-  const travel = (id: number): void => {
-    if (travelling) return
+  const travel = (id: number): string | null => {
+    if (travelling) return null
+    // Asked before anything is darkened: a refusal is said on the map, where the player is looking.
+    const refused = lab.travelRefusal(id)
+    if (refused) return refused
     travelling = true
+    fadeName.textContent = mapScreen.travel.find((p) => p.id === id)?.label ?? ''
+    fadeNote.textContent = 'Travelling'
     fade.classList.add('on')
     window.setTimeout(() => {
       const why = lab.travelTo(id)
@@ -212,6 +261,7 @@ async function boot(): Promise<void> {
         canvas.focus()
       }
       const began = performance.now()
+      fadeNote.textContent = 'Making the place ready — ground, rock, city'
       const lift = (): void => {
         if (!why && !lab.settled && performance.now() - began < 3500) {
           window.setTimeout(lift, 120)
@@ -222,6 +272,7 @@ async function boot(): Promise<void> {
       }
       window.setTimeout(lift, 350)
     }, 340)
+    return null
   }
   mapScreen.onTravel = travel
   const purse = `junkyard.wallet.${world.seed}`
@@ -233,11 +284,20 @@ async function boot(): Promise<void> {
   // What is bought decides what may be on the car: applied again now that the wallet is known.
   applyOptions()
   const markFinds = (): void => {
-    minimap.finds = mapScreen.finds = lab.salvage.marked
+    // What wrecks have left is marked as a find is.
+    minimap.finds = mapScreen.finds = [...lab.salvage.marked, ...lab.loot.values()]
   }
   markFinds()
+  lab.onDrown = (drowned) => readout.say(drowned ? 'Engine flooded' : 'Engine running')
+  lab.onKill = (kind) => readout.say(`${kind === 'hauler' ? 'Hauler' : 'Scout'} destroyed`)
+  lab.onLoot = (taken) => {
+    markFinds()
+    if (!taken) return
+    readout.say(`Wreck stripped  ·  +${taken.scrap} scrap  ·  +${taken.rounds} rounds`)
+    store?.setItem(purse, JSON.stringify(lab.wallet.save()))
+  }
   lab.onSalvage = (event) => {
-    readout.say(event.kind === 'found' ? 'Find located' : `Find taken: ${scrapIn(event.find.id)} scrap, ${FIRE.refill} rounds`)
+    readout.say(event.kind === 'found' ? 'Salvage detected' : `Salvage recovered  ·  +${scrapIn(event.find.id)} scrap  ·  +${FIRE.refill} rounds`)
     if (event.kind === 'taken') store?.setItem(purse, JSON.stringify(lab.wallet.save()))
     markFinds()
     store?.setItem(kept, JSON.stringify(lab.salvage.save()))
@@ -318,7 +378,7 @@ async function boot(): Promise<void> {
       await lab.sound.turn(on)
       const e = lab.sound.engine
       // Said plainly: which recordings are there to be heard and which are not yet.
-      return on ? (e.missing.length === 0 ? `${e.loaded} recordings loaded` : `${e.loaded} recordings loaded, ${e.missing.length} not found in sounds/ — those are silent`) : ''
+      return on ? `${e.loaded} recordings, ${e.made} sounds made by the game itself${e.missing.length > 0 ? `, ${e.missing.length} silent` : ''}` : ''
     },
   })
 
@@ -351,6 +411,7 @@ async function boot(): Promise<void> {
   lab.onFrame = (dt) => {
     pad.update(dt, notice.open ? null : mapScreen.open ? mapScreen.element : menu.open ? menu.element : title.open ? title.element : null)
     minimap.visible = playing && lab.onRoad && !menu.open && !mapScreen.open
+    targets.update(playing && !menu.open && !mapScreen.open ? lab.combat(window.innerWidth, window.innerHeight) : [], lab.hitAgo, lab.hitKilled)
     readout.visible = playing && lab.state.location === 'world' && !menu.open && !mapScreen.open
     if (lab.state.location === 'world') {
       const pose = lab.carPose()
@@ -360,6 +421,14 @@ async function boot(): Promise<void> {
     }
     if (!lab.onRoad) return
     const at = whereOnMap()
+    // The land round the car becomes known; what is known is kept, a few seconds behind.
+    if (fog.reveal(at.x, at.z)) showFog(options.values.fog)
+    fogSaved += dt
+    if (fogSaved > 4 && fog.version !== fogWritten) {
+      fogSaved = 0
+      fogWritten = fog.version
+      store?.setItem(fogKept, fog.save())
+    }
     minimap.update(at.x, at.z, at.heading, lab.telemetry.speed, dt, lab.drones())
   }
 
@@ -433,6 +502,39 @@ async function boot(): Promise<void> {
     probe: () => lab.probe(),
     toCity: () => lab.toCity,
     load: () => lab.load,
+    water: () => {
+      const rivers = world.water.rivers.map((river) => {
+        const mid = Math.floor(river.count / 2)
+        let riffle = mid
+        let pool = mid
+        for (let i = 30; i < river.count - 30; i++) {
+          if (river.depth[i] < river.depth[riffle]) riffle = i
+          if (river.depth[i] > river.depth[pool]) pool = i
+        }
+        const len = Math.hypot(river.x[mid + 1] - river.x[mid], river.z[mid + 1] - river.z[mid])
+        return { x: river.x[mid], z: river.z[mid], level: river.level[mid], fx: (river.x[mid + 1] - river.x[mid]) / len, fz: (river.z[mid + 1] - river.z[mid]) / len, width: river.width[mid], riffle: [river.x[riffle], river.level[riffle], river.z[riffle], river.depth[riffle]], pool: [river.x[pool], river.level[pool], river.z[pool], river.depth[pool]] }
+      })
+      let bridge: number[] | null = null
+      for (const road of world.roads) {
+        if (bridge) break
+        for (let i = 0; i < road.count; i++) {
+          const level = waterAt(world.terrain, road.x[i], road.z[i])
+          if (level > WATER.dry && level > sampleGrid(world.terrain, world.terrain.height, road.x[i], road.z[i])) {
+            bridge = [road.x[i], road.y[i], road.z[i], level, road.x[i + 1] - road.x[i], road.z[i + 1] - road.z[i]]
+            break
+          }
+        }
+      }
+      return { rivers, lakes: world.water.lakes.map((lake) => ({ x: lake.x, z: lake.z, level: lake.level, radius: lake.radius })), bridge, pieces: lab.waters }
+    },
+    wading: () => ({ ...lab.wading, speed: lab.telemetry.speed }),
+    fog: () => ({ share: fog.share, shown: mapScreen.fog !== null }),
+    containers: () => {
+      const yard = world.sites.find((site) => site.type === 'depot')
+      const single = world.containers.find((box) => box.loose)
+      const open = world.containers.find((box) => box.open)
+      return { counts: lab.containers, yard: yard ? [yard.x, sampleGrid(world.terrain, world.terrain.height, yard.x, yard.z), yard.z, yard.radius] : null, single: single ? [single.x, single.y, single.z, single.yaw] : null, open: open ? [open.x, open.y, open.z, open.yaw] : null }
+    },
     street: () => {
       const exit = world.exits.find((e) => e.kind === 'street' && e.end === 0)
       if (!exit) return null
@@ -478,6 +580,22 @@ async function boot(): Promise<void> {
     crags: () => lab.crags,
     largestStrewn: () => lab.largestStrewn,
     plant: (kind) => lab.plantNear(kind),
+    fight: () => lab.fightNow(),
+    shootNearest: (rounds) => lab.shootNearest(rounds),
+    fire: (on) => (lab.forceFire = on),
+    cityDetail: () => lab.cityDetail,
+    burning: () => lab.burning,
+    explode: (kg, metres) => lab.explodeBeside(kg, metres),
+    loot: () => [...lab.loot.keys()],
+    collect: (key) => lab.collect(key),
+    ramPlant: (kind) => lab.ramPlant(kind),
+    roadEnd: () => {
+      const road = world.roads.find((r) => r.kind === 'secondary' && r.carriage[0] !== 3)
+      if (!road) return null
+      const along = Math.hypot(road.x[6] - road.x[0], road.z[6] - road.z[0]) || 1
+      return { x: road.x[0], y: road.y[0], z: road.z[0], ax: (road.x[6] - road.x[0]) / along, az: (road.z[6] - road.z[0]) / along }
+    },
+    say: (text) => readout.say(text),
     green: () => lab.green,
     eye: () => lab.eye,
     scree: () => {
@@ -519,8 +637,8 @@ async function boot(): Promise<void> {
   window.addEventListener('pagehide', () => lab.dispose())
   // The loading screen stays until the game has drawn its first frames and runs smoothly behind it.
   refresh()
-  loading.set('Warming up', 0.98)
-  await lab.warm()
+  loading.set('Shaders', 0.84)
+  await lab.warm((stage, share) => loading.set(stage, 0.84 + share * 0.16))
   title.show()
   refresh()
   loading.done()

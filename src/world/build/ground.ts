@@ -1,5 +1,6 @@
 import type { Terrain } from '../gen/types'
 import type { MeshArrays } from './boxes'
+import { shoreAt } from './water'
 
 /** Terrain samples along a tile's side at its finest. */
 export const TILE_CELLS = 64
@@ -49,6 +50,7 @@ export function buildGroundTile(terrain: Terrain, tileX: number, tileZ: number, 
   const uvs = new Float32Array(count * 2)
   // How built-up each point is, for the material: the city's ground is not the desert's.
   const colors = new Float32Array(count * 3)
+  const shores = new Float32Array(count)
   const put = (k: number, i: number, j: number, drop: number): void => {
     const x = i * cell - terrain.size / 2
     const z = j * cell - terrain.size / 2
@@ -68,6 +70,7 @@ export function buildGroundTile(terrain: Terrain, tileX: number, tileZ: number, 
     colors[k * 3 + 1] = terrain.rock[here]
     // Where the ground lies under solid rock, by how much: the rock comes up through it, and the two must look one.
     colors[k * 3 + 2] = terrain.crag ? Math.min(1, terrain.crag[here] / 1.2) : 0
+    shores[k] = shoreAt(terrain, here)
   }
   for (let b = 0; b < nz; b++) for (let a = 0; a < nx; a++) put(b * nx + a, columns[a], rows[b], 0)
 
@@ -98,5 +101,5 @@ export function buildGroundTile(terrain: Terrain, tileX: number, tileZ: number, 
     const s1 = nx * nz + next
     indices.push(t0, t1, s0, t1, s1, s0)
   }
-  return { positions, normals, uvs, indices: new Uint32Array(indices), colors }
+  return { positions, normals, uvs, indices: new Uint32Array(indices), colors, shores }
 }

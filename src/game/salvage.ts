@@ -2,10 +2,13 @@ import { stream } from '../core/rng'
 import type { Site } from '../world/gen/types'
 
 export const SALVAGE = {
-  /** How close the car must stand, metres, how slow, m/s, and for how long, seconds. */
-  reach: 5,
-  still: 1.5,
-  hold: 1.4,
+  /**
+   * How close the car must come, metres; how slow it must be, m/s; and for how long, seconds. As set it is taken the
+   * moment the car reaches it, at any speed — before the car can run into the case.
+   */
+  reach: 6.5,
+  still: Infinity,
+  hold: 0,
   /** How far the scanner sees a find, metres, and how often it sweeps, seconds. */
   scan: 320,
   sweep: 2.5,
@@ -38,7 +41,7 @@ export type SalvageEvent = { kind: 'found'; find: Find } | { kind: 'taken'; find
 
 /**
  * The finds and what the player has done about them. A find is unknown until the scanner sweeps
- * over it, then it is on the map; it is taken by standing the car beside it for a moment.
+ * over it, then it is on the map; it is taken by bringing the car up to it.
  */
 export class Salvage {
   readonly known = new Set<number>()

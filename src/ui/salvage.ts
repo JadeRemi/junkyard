@@ -30,14 +30,22 @@ export class SalvageReadout {
 
   set visible(visible: boolean) {
     this.root.hidden = !visible
-    if (!visible) this.note.hidden = true
+    if (!visible) {
+      this.note.hidden = true
+      this.noteFor = 0
+    }
   }
 
   /** A line shown for a few seconds. */
   say(text: string): void {
     this.note.textContent = text
     this.note.hidden = false
-    this.noteFor = 3.2
+    // Started again from nothing each time, so a second line arrives as the first did.
+    this.note.classList.remove('leaving')
+    this.note.style.animation = 'none'
+    void this.note.offsetWidth
+    this.note.style.animation = ''
+    this.noteFor = 3.4
   }
 
   /**
@@ -47,6 +55,8 @@ export class SalvageReadout {
   update(dt: number, taken: number, total: number, bearing: number | null, distance: number | null, progress: number): void {
     if (this.noteFor > 0) {
       this.noteFor -= dt
+      // It leaves as it came: sliding, over the last of its time.
+      if (this.noteFor <= 0.5) this.note.classList.add('leaving')
       if (this.noteFor <= 0) this.note.hidden = true
     }
     if (this.root.hidden) return

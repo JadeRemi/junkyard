@@ -1,6 +1,7 @@
 import { LOT } from '../world/build/city'
 import { sampleGrid } from '../world/gen/terrain'
 import type { Road, SiteType, WorldData } from '../world/gen/types'
+import { WATER, waterAt } from '../world/gen/water'
 
 export const MAP_PIXELS = 1536
 
@@ -11,6 +12,7 @@ export const SITE_COLOURS: Record<SiteType, string> = {
   yard: '#8f9aa3',
   works: '#7d8a6c',
   wreck: '#a05a5a',
+  depot: '#5f8fa8',
 }
 
 export const SITE_LABELS: Record<SiteType, string> = {
@@ -20,6 +22,7 @@ export const SITE_LABELS: Record<SiteType, string> = {
   yard: 'Concrete yard',
   works: 'Works',
   wreck: 'Wreckage',
+  depot: 'Container yard',
 }
 
 /** World metres to map pixels; the map is north-up with +x to the right and +z down. */
@@ -27,45 +30,82 @@ export function toMap(world: WorldData, metres: number): number {
   return (metres / world.size + 0.5) * MAP_PIXELS
 }
 
-/** The ground of the map — relief and the city's mass — drawn once. Lines are drawn over it fresh each time. */
+const smooth = (a: number, b: number, x: number): number => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+
+/** Metres between one height line and the next, and how many of them to a heavier one. */
+const CONTOUR = { every: 25, heavy: 4 }
+
+/**
+ * The ground of a stretch of the map as a picture, drawn as a map is and not as a photograph: a
+ * flat tone for the height of the land, a soft light across it from the north-west, rock faces in a
+ * warmer tone, and height lines — each drawn at its true place to a fraction of a pixel, so it is a
+ * clean line at any size and never a row of squares. `x0`, `z0` is the corner, in metres; `step`
+ * the metres to a pixel.
+ */
+export function shadeGround(world: WorldData, x0: number, z0: number, step: number, width: number, height: number): ImageData {
+  const t = world.terrain
+  const land = (x: number, z: number): number => sampleGrid(t, t.height, x, z) + (t.crag ? sampleGrid(t, t.crag, x, z) : 0)
+  const image = new ImageData(width, height)
+  // The slope is measured over a stretch a few pixels wide: over less, every bump of the ground is a speck of light or dark.
+  const e = Math.max(9, step * 1.5)
+  for (let j = 0; j < height; j++) {
+    for (let i = 0; i < width; i++) {
+      const x = x0 + (i + 0.5) * step
+      const z = z0 + (j + 0.5) * step
+      const h = land(x, z)
+      const gx = (land(x + e, z) - land(x - e, z)) / (2 * e)
+      const gz = (land(x, z + e) - land(x, z - e)) / (2 * e)
+      const slope = Math.hypot(gx, gz)
+      // Lit from the north-west, gently: the light says which way the land leans and no more than that.
+      const light = 1 + 0.26 * Math.tanh((gx + gz) * -1.6)
+      const face = smooth(0.45, 0.8, sampleGrid(t, t.rock, x, z)) * smooth(0.5, 1.1, slope)
+      const city = sampleGrid(t, t.city, x, z)
+      const low = Math.max(0, Math.min(1, (h + 30) / 80))
+      // A face is a quiet, paler stone tone: it marks where the cliff is and leaves its shape to the light.
+      let r = (((60 + low * 34) * (1 - city) + 46 * city) * (1 - face * 0.6) + 118 * face * 0.6) * light
+      let g = (((52 + low * 30) * (1 - city) + 48 * city) * (1 - face * 0.6) + 98 * face * 0.6) * light
+      let b = (((40 + low * 22) * (1 - city) + 52 * city) * (1 - face * 0.6) + 78 * face * 0.6) * light
+      // Water: a flat cool tone, darker with depth, its edge where the ground comes up through it.
+      const level = waterAt(t, x, z)
+      const wet = level > WATER.dry ? smooth(-0.04, 0.22, level - sampleGrid(t, t.height, x, z)) : 0
+      if (wet > 0) {
+        const deep = smooth(0.2, 2.6, level - sampleGrid(t, t.height, x, z))
+        r += (58 - deep * 22 - r) * wet
+        g += (104 - deep * 30 - g) * wet
+        b += (116 - deep * 26 - b) * wet
+      }
+      // Height lines. How far this pixel is from the nearest one, in pixels, from how fast the height changes here.
+      if (slope > 1e-4) {
+        const c = h / CONTOUR.every
+        const nearest = Math.round(c)
+        const away = (Math.abs(c - nearest) * CONTOUR.every) / slope / step
+        // Where they would run together — on a face — they are left out: the face has its own tone.
+        const apart = CONTOUR.every / slope / step
+        const heavy = nearest % CONTOUR.heavy === 0
+        const ink = Math.max(0, 1 - away / (heavy ? 0.95 : 0.7)) * smooth(2.5, 6, apart) * (heavy ? 0.34 : 0.2) * (1 - city * 0.7) * (1 - wet)
+        r += (24 - r) * ink
+        g += (20 - g) * ink
+        b += (14 - b) * ink
+      }
+      const o = (j * width + i) * 4
+      image.data[o] = r
+      image.data[o + 1] = g
+      image.data[o + 2] = b
+      image.data[o + 3] = 255
+    }
+  }
+  return image
+}
+
+/** The ground of the whole map — relief and the city's mass — drawn once. Lines are drawn over it fresh each time. */
 export function drawMap(world: WorldData, lots: ArrayLike<number> = []): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = MAP_PIXELS
   const ctx = canvas.getContext('2d')!
-
-  // Ground: relief lit from the north-west, tinted by waste or city.
-  // A sample to every pixel: a face is a few metres wide, and drawn from coarser samples stretched up it is a smear.
-  const cells = MAP_PIXELS
-  const t = world.terrain
-  const land = (x: number, z: number): number => sampleGrid(t, t.height, x, z) + (t.crag ? sampleGrid(t, t.crag, x, z) : 0)
-  const image = ctx.createImageData(cells, cells)
-  const step = world.size / cells
-  for (let j = 0; j < cells; j++) {
-    for (let i = 0; i < cells; i++) {
-      const x = (i + 0.5) * step - world.size / 2
-      const z = (j + 0.5) * step - world.size / 2
-      const h = land(x, z)
-      const east = land(x + 12, z)
-      const south = land(x, z + 12)
-      const slope = Math.hypot(h - east, h - south) / 12
-      // Lit from the north-west; a face in shade is dark, a face in the light is bright, and both are sharp.
-      const light = Math.max(0.3, Math.min(1.7, 1 + ((h - east) + (h - south)) / 12 * 1.1))
-      const face = Math.max(0, Math.min(1, (sampleGrid(t, t.rock, x, z) - 0.45) * 2.5)) * Math.max(0, Math.min(1, (slope - 0.5) * 2))
-      const city = sampleGrid(world.terrain, world.terrain.city, x, z)
-      const low = Math.max(0, Math.min(1, (h + 30) / 80))
-      const o = (j * cells + i) * 4
-      // Rock is drawn in its own colour, banded by its beds as it is on the ground.
-      const bed = Math.floor(h / 14) % 2 === 0 ? 1 : 0.86
-      image.data[o] = (((58 + low * 34) * (1 - city) + 44 * city) * (1 - face) + 132 * bed * face) * light
-      image.data[o + 1] = (((50 + low * 30) * (1 - city) + 46 * city) * (1 - face) + 88 * bed * face) * light
-      image.data[o + 2] = (((38 + low * 22) * (1 - city) + 50 * city) * (1 - face) + 58 * bed * face) * light
-      image.data[o + 3] = 255
-    }
-  }
-  const ground = document.createElement('canvas')
-  ground.width = ground.height = cells
-  ground.getContext('2d')!.putImageData(image, 0, 0)
-  ctx.drawImage(ground, 0, 0)
+  ctx.putImageData(shadeGround(world, -world.size / 2, -world.size / 2, world.size / MAP_PIXELS, MAP_PIXELS, MAP_PIXELS), 0, 0)
 
   // The city as it was built: every building's own footprint, turned the way it stands.
   ctx.fillStyle = 'rgba(160, 166, 172, 0.62)'

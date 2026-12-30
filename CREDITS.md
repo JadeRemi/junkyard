@@ -10,6 +10,12 @@ junkyard contains no third-party textures or sound. Every surface is generated b
 |---|---|---|---|
 | [Sci-Fi Rotary Turret](https://opengameart.org/content/sci-fi-rotary-turret) | David W CG | [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/) | shape of the roof turret's housing and gun; modified — see `SOURCES.md` |
 
+## Fonts
+
+| Font | Author | Licence | Used for |
+|---|---|---|---|
+| [Big Shoulders and Big Shoulders Stencil](https://github.com/xotypeco/big_shoulders) | The Big Shoulders Project Authors | [SIL Open Font License 1.1](src/ui/fonts/OFL.txt) | titles, announcements, buttons and labels |
+
 ## Libraries
 
 | Library | Licence | Used for |
