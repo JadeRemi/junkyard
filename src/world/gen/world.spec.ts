@@ -13,7 +13,10 @@ const world = (seed: number) => {
 it('builds a world in well under ten seconds', () => {
   const start = performance.now()
   world(SEEDS[0])
-  expect(performance.now() - start).toBeLessThan(10_000)
+  // Ten seconds on a machine that is doing nothing else. The pipeline's runner is shared and runs every spec file at
+  // once: the same world has taken it 6.8, 9.6 and 12.9 s on three runs of the same code. There it is given three
+  // times as long — enough to tell a world that takes a minute from one that does not, which is all it can tell.
+  expect(performance.now() - start).toBeLessThan(process.env.CI ? 30_000 : 10_000)
 })
 
 it.each(SEEDS)('seed %i: the loop closes, has a sane length and stays inside the map', (seed) => {
