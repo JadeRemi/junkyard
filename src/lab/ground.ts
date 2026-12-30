@@ -35,7 +35,7 @@ export class GroundTiles {
 
   constructor(
     private readonly terrain: Terrain,
-    private readonly material: Material,
+    readonly material: Material,
   ) {
     const across = tilesAcross(terrain)
     const cell = terrain.size / (terrain.resolution - 1)

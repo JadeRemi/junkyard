@@ -273,7 +273,13 @@ export class MapScreen {
       const hovered = point.id === this.hover
       const chosen = point.id === this.chosen
       // The card goes with its point as the map is moved under it.
-      if (chosen) this.go.style.transform = `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`
+      if (chosen) {
+        this.go.style.transform = `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`
+        // Near the top of the map the card hangs below its point, and near a side it is moved in: it is never off the map.
+        this.goCard.classList.toggle('below', py < 150)
+        const halfCard = this.goCard.offsetWidth / 2 + 8
+        this.goCard.style.setProperty('--shift', `${(Math.min(w - halfCard, Math.max(halfCard, px)) - px).toFixed(1)}px`)
+      }
       if (point.known) {
         // Two rings leave it one after the other and fade as they widen; no two points keep the same time.
         for (const lag of [0, 0.5]) {

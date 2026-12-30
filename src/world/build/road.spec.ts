@@ -3,7 +3,8 @@ import type { Controls } from '../../core/input'
 import { CAR, Car, createWorld, RAPIER } from '../../vehicle/car'
 import type { WorldData } from '../gen/types'
 import { generateWorld } from '../gen/world'
-import { buildGround, buildRoad, type RoadMeshes } from './road'
+import { groundAt } from '../gen/scatter'
+import { buildGround, buildLane, buildRoad, type RoadMeshes } from './road'
 
 const STEP = 1 / 120
 let world: WorldData
@@ -148,4 +149,33 @@ it('runs each end of an open road down into the ground with sand over it, and le
   for (let i = 0; i < 6; i++) expect(road.y[i] - middleOf(i)).toBeGreaterThan(road.y[i + 1] - middleOf(i + 1))
   const mid = Math.floor(road.count / 2)
   expect(middleOf(mid)).toBeCloseTo(road.y[mid], 2)
+})
+
+it('lays every old road and street on the ground as it is drawn: nowhere does one hang over it', () => {
+  let checked = 0
+  let pieces = 0
+  let proud = 0
+  let worst = 0
+  for (const lane of [...world.tracks, ...world.streets]) {
+    // Taken as joined at both ends: a ramp up to a highway and an end run into the ground are other matters.
+    const p = buildLane(lane, world.terrain, [], [false, false]).surface.positions
+    for (let k = 0; k < p.length; k += 3) {
+      expect(Math.abs(p[k + 1] - groundAt(world.terrain, p[k], p[k + 2]) - 0.14)).toBeLessThan(0.02)
+      checked++
+    }
+    // And between its points. The drawn ground is creased where its triangles meet, so the middle of a piece that
+    // lies across a crease is a little off it: nearly none by more than a hand's breadth, none by enough to get under.
+    for (let k = 0; k + 11 < p.length; k += 12) {
+      const x = (p[k] + p[k + 3] + p[k + 6] + p[k + 9]) / 4
+      const y = (p[k + 1] + p[k + 4] + p[k + 7] + p[k + 10]) / 4
+      const z = (p[k + 2] + p[k + 5] + p[k + 8] + p[k + 11]) / 4
+      const off = Math.abs(y - groundAt(world.terrain, x, z) - 0.14)
+      pieces++
+      if (off > 0.12) proud++
+      worst = Math.max(worst, off)
+    }
+  }
+  expect(proud / pieces).toBeLessThan(0.01)
+  expect(worst).toBeLessThan(0.7)
+  expect(checked).toBeGreaterThan(10000)
 })

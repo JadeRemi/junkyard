@@ -1,4 +1,5 @@
-import type { Road, Terrain, Track } from '../gen/types'
+import { crossSlope, type Road, type Terrain, type Track } from '../gen/types'
+import { groundAt } from '../gen/scatter'
 import { sampleGrid } from '../gen/terrain'
 import { BoxSoup, type MeshArrays } from './boxes'
 
@@ -53,11 +54,7 @@ function frame(road: Road, i: number): { x: number; y: number; z: number; rx: nu
   const len = Math.hypot(tx, tz) || 1
   const rx = -tz / len
   const rz = tx / len
-  // Which way the road is bending, read from the points themselves: the inside edge is the low one.
-  const c = road.closed ? (i + 6) % n : Math.min(n - 1, i + 6)
-  const p = road.closed ? (i - 6 + n) % n : Math.max(0, i - 6)
-  const bendRight = (road.x[c] + road.x[p] - 2 * road.x[i]) * rx + (road.z[c] + road.z[p] - 2 * road.z[i]) * rz
-  const slope = -Math.sign(bendRight) * Math.abs(road.bank[i])
+  const slope = crossSlope(road, i)
   return { x: road.x[i], y: road.y[i], z: road.z[i], rx, rz, slope }
 }
 
@@ -353,7 +350,7 @@ export function buildTrack(track: Track, terrain: Terrain): MeshArrays {
     const at = (side: number): number[] => {
       const x = track.x[i] + rx * side * half
       const z = track.z[i] + rz * side * half
-      return [x, sampleGrid(terrain, terrain.height, x, z) + lift, z]
+      return [x, groundAt(terrain, x, z) + lift, z]
     }
     return { left: at(-1), right: at(1) }
   }
@@ -387,6 +384,12 @@ const RAMP = { least: 32, perMetre: 11, lift: 0.14 }
 const LANE_END = { stations: 9, sink: 0.5 }
 
 /**
+ * Lanes lie on the ground *as it is drawn and driven on* — every second sample, joined in triangles — and not on the
+ * smooth surface through all of them: the two differ by a hand's breadth in most places and by metres beside a
+ * face, and a ribbon laid on the smooth one stands in the air with the car running along under it.
+ */
+
+/**
  * A lane — an old road or a street — as a ribbon on the ground, and where an end of it meets a
  * highway, a ramp: the ribbon leaves the ground and climbs to the highway's deck at its open edge,
  * on a solid wedge of concrete. The ramp is long enough never to be steeper than about one in eleven.
@@ -409,7 +412,7 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [],
       break
     }
     const foot = join.end === 0 ? Math.min(lane.count - 1, Math.round((edge + RAMP.least) / lane.spacing)) : Math.max(0, lane.count - 1 - Math.round((edge + RAMP.least) / lane.spacing))
-    const drop = Math.max(0, f.y - sampleGrid(terrain, terrain.height, lane.x[foot], lane.z[foot]))
+    const drop = Math.max(0, f.y - groundAt(terrain, lane.x[foot], lane.z[foot]))
     // Sand lying on the highway where the lane comes onto it lies on the head of the lane too: one does not stop at the other's edge.
     return { end: join.end, deck: f.y + 0.03, edge, length: Math.max(RAMP.least, drop * RAMP.perMetre), sand: join.road.sand[join.station] }
   })
@@ -443,7 +446,7 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [],
     const at = (side: number, k: number): number[] => {
       const x = lane.x[i] + rx * side * half
       const z = lane.z[i] + rz * side * half
-      ground[k] = sampleGrid(terrain, terrain.height, x, z)
+      ground[k] = groundAt(terrain, x, z)
       return [x, ground[k] + RAMP.lift - LANE_END.sink * lost(i) ** 2 + (up.deck - ground[k] - RAMP.lift) * up.share, z]
     }
     return { left: at(-1, 0), right: at(1, 1), share: up.share, under: up.under, ground, sand: Math.min(1, Math.max(lost(i) * 1.5, up.sand)) }
@@ -454,7 +457,7 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [],
     if (!(from.under && to.under)) {
       // Between two stations the ground may dip or rise: a ribbon laid straight from one to the next would stand in
       // the air over a dip, at the height of a car's sills, with nothing under it. Where the ground leaves the straight
-      // line by more than a few centimetres the ribbon is laid in short lengths, three points across, each on the ground.
+      // line by more than a few centimetres the ribbon is laid in short lengths, three points across, each on the ground. (Five points across and a metre and a half along: the drawn ground is creased where its triangles meet.)
       const flat = from.share <= 0.002 && to.share <= 0.002
       let slices = 1
       if (flat) {
@@ -463,7 +466,7 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [],
           const z = (from.left[2] + from.right[2]) / 2 + ((to.left[2] + to.right[2]) / 2 - (from.left[2] + from.right[2]) / 2) * t
           const straight = (from.left[1] + from.right[1]) / 2 + ((to.left[1] + to.right[1]) / 2 - (from.left[1] + from.right[1]) / 2) * t
           const sunk = LANE_END.sink * (lost(i) + (lost(i + 1) - lost(i)) * t) ** 2
-          if (Math.abs(sampleGrid(terrain, terrain.height, x, z) + RAMP.lift - sunk - straight) > 0.05) slices = Math.max(2, Math.ceil(lane.spacing / 2.5))
+          if (Math.abs(groundAt(terrain, x, z) + RAMP.lift - sunk - straight) > 0.05) slices = Math.max(2, Math.ceil(lane.spacing / 1.5))
         }
       }
       if (slices === 1) {
@@ -472,10 +475,10 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [],
       } else {
         const row = (t: number): number[][] => {
           const sunk = LANE_END.sink * (lost(i) + (lost(i + 1) - lost(i)) * t) ** 2
-          return [0, 0.5, 1].map((a) => {
+          return [0, 0.25, 0.5, 0.75, 1].map((a) => {
             const x = from.left[0] + (to.left[0] - from.left[0]) * t + (from.right[0] + (to.right[0] - from.right[0]) * t - from.left[0] - (to.left[0] - from.left[0]) * t) * a
             const z = from.left[2] + (to.left[2] - from.left[2]) * t + (from.right[2] + (to.right[2] - from.right[2]) * t - from.left[2] - (to.left[2] - from.left[2]) * t) * a
-            return [x, sampleGrid(terrain, terrain.height, x, z) + RAMP.lift - sunk, z]
+            return [x, groundAt(terrain, x, z) + RAMP.lift - sunk, z]
           })
         }
         let near = row(0)
@@ -485,8 +488,8 @@ export function buildLane(lane: Track, terrain: Terrain, joins: LaneJoin[] = [],
           const far = row(t1)
           const sand0 = from.sand + (to.sand - from.sand) * t0
           const sand1 = from.sand + (to.sand - from.sand) * t1
-          for (const a of [0, 1]) {
-            surface.quad(near[a], near[a + 1], far[a], far[a + 1], (a * lane.width) / 2, ((a + 1) * lane.width) / 2, (i + t0) * lane.spacing, (i + t1) * lane.spacing)
+          for (const a of [0, 1, 2, 3]) {
+            surface.quad(near[a], near[a + 1], far[a], far[a + 1], (a * lane.width) / 4, ((a + 1) * lane.width) / 4, (i + t0) * lane.spacing, (i + t1) * lane.spacing)
             surface.tint([0, sand0, 0], [0, sand1, 0])
           }
           near = far

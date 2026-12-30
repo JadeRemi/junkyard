@@ -33,10 +33,30 @@ export interface Road {
   wear: Float32Array
   /** How much sand has drifted over it: 0 none .. 1 buried to the lane lines. */
   sand: Float32Array
+  /** Given, the surface's cross-slope at each station — rise per metre toward the road's own right — in place of what its bank would give: a slip road where it merges lies in the highway's own plane. */
+  tilt?: Float32Array
   /** Spans that have come down: from the station where the deck still hangs on its pier to the station where its other end lies on the ground. */
   fallen?: Array<[number, number]>
   /** Stretches where the divider down the middle has gone, as stations from and to: a way across to the other side. */
   gaps?: Array<[number, number]>
+}
+
+/**
+ * How a road's surface tilts across at a station: rise per metre toward its right. The inside of a
+ * bend is the low side; which way it bends is read from the points themselves.
+ */
+export function crossSlope(road: Road, i: number): number {
+  if (road.tilt) return road.tilt[i]
+  const n = road.count
+  const a = road.closed ? (i - 1 + n) % n : Math.max(0, i - 1)
+  const b = road.closed ? (i + 1) % n : Math.min(n - 1, i + 1)
+  const tx = road.x[b] - road.x[a]
+  const tz = road.z[b] - road.z[a]
+  const len = Math.hypot(tx, tz) || 1
+  const c = road.closed ? (i + 6) % n : Math.min(n - 1, i + 6)
+  const p = road.closed ? (i - 6 + n) % n : Math.max(0, i - 6)
+  const bendRight = (road.x[c] + road.x[p] - 2 * road.x[i]) * (-tz / len) + (road.z[c] + road.z[p] - 2 * road.z[i]) * (tx / len)
+  return -Math.sign(bendRight) * Math.abs(road.bank[i])
 }
 
 export const CARRIAGES: Carriage[] = ['grade', 'embankment', 'cutting', 'viaduct']

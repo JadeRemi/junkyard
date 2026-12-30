@@ -1282,7 +1282,7 @@ body {
   position: absolute;
   left: 0;
   bottom: 26px;
-  transform: translateX(-50%);
+  transform: translateX(calc(-50% + var(--shift, 0px)));
   display: grid;
   justify-items: center;
   gap: 8px;
@@ -1295,10 +1295,20 @@ body {
   white-space: nowrap;
 }
 
+.mapscreen-go-card.below {
+  bottom: auto;
+  top: 26px;
+}
+
+.mapscreen-go-card.below::after {
+  bottom: auto;
+  top: -9px;
+}
+
 .mapscreen-go-card::after {
   content: '';
   position: absolute;
-  left: 50%;
+  left: calc(50% - var(--shift, 0px));
   bottom: -9px;
   width: 1px;
   height: 9px;
@@ -1359,7 +1369,7 @@ body {
 @keyframes go-rise {
   from {
     opacity: 0;
-    transform: translateX(-50%) translateY(14px) scale(0.9);
+    transform: translateX(calc(-50% + var(--shift, 0px))) translateY(14px) scale(0.9);
   }
 }
 
@@ -1371,10 +1381,10 @@ body {
 
 @keyframes go-refused {
   25% {
-    transform: translateX(calc(-50% - 7px));
+    transform: translateX(calc(-50% + var(--shift, 0px) - 7px));
   }
   75% {
-    transform: translateX(calc(-50% + 7px));
+    transform: translateX(calc(-50% + var(--shift, 0px) + 7px));
   }
 }
 

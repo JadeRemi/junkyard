@@ -17,6 +17,7 @@ import type { WorldData } from '../world/gen/types'
 import { cragSource } from '../world/volume/crag'
 import { CityLod } from './citylod'
 import { GroundTiles } from './ground'
+import { BEYOND, buildBeyond } from '../world/build/ground'
 import { Crags } from './crags'
 import { leafMassMaterial, Scatter, scrubMaterial } from './scatter'
 import { LooseProps } from './loose'
@@ -250,7 +251,22 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     }),
   )
   group.add(tiles.group)
+  // The edge of the map: the land carries on past it to the haze, and the car is stopped just short of it.
+  {
+    const far = buildBeyond(world.terrain)
+    const g = geometry(far, false)
+    g.setAttribute('shore', new BufferAttribute(far.shores!, 1))
+    const beyond = new Mesh(g, tiles.material)
+    beyond.receiveShadow = true
+    group.add(beyond)
+  }
   const groundCollider = mesh(ground.positions, ground.indices)
+  {
+    const at = world.size / 2 - BEYOND.wall
+    for (const [x, z, hx, hz] of [[at + 2, 0, 2, world.size / 2], [-at - 2, 0, 2, world.size / 2], [0, at + 2, world.size / 2, 2], [0, -at - 2, world.size / 2, 2]]) {
+      colliders.push(physics.createCollider(rapier.ColliderDesc.cuboid(hx, 1500, hz).setTranslation(x, 0, z).setFriction(0.1).setEnabled(false)))
+    }
+  }
   // What lies on the land: the stone of the faces, broken off. Each rock shows its own beds, is darker in its
   // hollows and at its foot, and carries the dust of the ground on whatever of it faces the sky.
   const rock = cragSource(world.seed, world.terrain)

@@ -7,6 +7,48 @@ export const TILE_CELLS = 64
 /** Sample strides of the levels of detail, finest first. */
 export const TILE_STRIDES = [2, 4, 8, 16]
 
+/** How far the land is carried on beyond the edge of the map, metres, and how far inside the edge the car is stopped. */
+export const BEYOND = { reach: 6000, wall: 5 }
+
+/**
+ * The land past the edge of the map. The terrain ends at a line; this carries it on from that line,
+ * at the height it has there, far enough to be lost in the haze — so the edge is never a cut with
+ * nothing beyond it. One strip right round, a point at every eighth sample of the edge.
+ */
+export function buildBeyond(terrain: Terrain): MeshArrays {
+  const n = terrain.resolution
+  const half = terrain.size / 2
+  const cell = terrain.size / (n - 1)
+  const step = 8
+  const rim: Array<[number, number]> = []
+  for (let i = 0; i < n - 1; i += step) rim.push([i, 0])
+  for (let j = 0; j < n - 1; j += step) rim.push([n - 1, j])
+  for (let i = n - 1; i > 0; i -= step) rim.push([i, n - 1])
+  for (let j = n - 1; j > 0; j -= step) rim.push([0, j])
+  const count = rim.length * 2
+  const positions = new Float32Array(count * 3)
+  const normals = new Float32Array(count * 3)
+  const uvs = new Float32Array(count * 2)
+  const colors = new Float32Array(count * 3)
+  const out = (half + BEYOND.reach) / half
+  rim.forEach(([i, j], k) => {
+    const x = i * cell - half
+    const z = j * cell - half
+    const h = terrain.height[j * n + i]
+    // A little under the edge itself, so the two never fight for the same pixels.
+    positions.set([x, h - 0.05, z, x * out, h - 0.05, z * out], k * 6)
+    normals.set([0, 1, 0, 0, 1, 0], k * 6)
+    uvs.set([x, z, x * out, z * out], k * 4)
+  })
+  const indices: number[] = []
+  for (let k = 0; k < rim.length; k++) {
+    const a = k * 2
+    const b = ((k + 1) % rim.length) * 2
+    indices.push(a, a + 1, b, b, a + 1, b + 1)
+  }
+  return { positions, normals, uvs, indices: new Uint32Array(indices), colors, shores: new Float32Array(count) }
+}
+
 /** How many tiles there are along each side of the ground. */
 export function tilesAcross(terrain: Terrain): number {
   return Math.ceil((terrain.resolution - 1) / TILE_CELLS)

@@ -806,6 +806,8 @@ export class Lab {
       for (const hit of this.levelScene.scatter.strike({ x: at.x, z: at.z, heading: this.carPose().heading, vx: going.x, vz: going.z })) this.strikePlant(hit, going)
       this.levelScene.crags.update(this.camera.position, at)
       this.levelScene.containers.update(this.camera.position, at.x, at.z)
+      // Should the car ever get under the world — through a seam, off an edge — it is put back on the road.
+      if (at.y < -700) this.place(at.z, true)
       // With the bar on, the car goes through a post as if it were going half as fast again.
       this.levelScene.loose.update(at.x, at.z, this.car.telemetry.speed * (this.carRig.barFitted ? 1.5 : 1))
     }

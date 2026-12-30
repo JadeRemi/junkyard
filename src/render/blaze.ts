@@ -215,7 +215,9 @@ export class Blaze {
         // Swelling: fast while it is hot gas expanding, slowly afterwards as smoke spreading.
         // By shares of the size it began at: growing by shares of itself, a cloud that lives seven seconds ends the size of a hill.
         look[i * 4] = Math.min(this.born[i] * BLAZE.largest, look[i * 4] + this.born[i] * this.swell[i] * (0.25 + Math.min(1.5, radiance(kelvin)) * 0.5) * dt)
-        const t = this.age[i] / this.life[i]
+        // Never past the end of its life: a step may carry it over, and a negative number to a broken power is no
+        // number at all — which is drawn as a black disc the size of the parcel, for one frame, as each one dies.
+        const t = Math.min(1, this.age[i] / this.life[i])
         // Soot shows as the glow goes, and thins to nothing over the rest of its time.
         const cold = 1 - Math.min(1, Math.max(0, (kelvin - 700) / 600))
         look[i * 4 + 2] = this.soot[i] * cold * Math.min(1, this.age[i] * 6) * (1 - t) ** 1.4

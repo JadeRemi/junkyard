@@ -2,8 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { beforeAll, expect, it } from 'vitest'
 import { buildRoad, openingsFor } from '../build/road'
-import { RAMP } from './interchange'
-import type { Road, WorldData } from './types'
+import { beside, offset, RAMP } from './interchange'
+import { crossSlope, type Road, type WorldData } from './types'
 import { generateWorld } from './world'
 
 let world: WorldData
@@ -72,11 +72,11 @@ it('lays each slip road as a drivable road: gentle in grade, wide in its bends, 
   }
 })
 
-it('brings each end alongside a highway at deck height, with the parapets between them left out on both', () => {
+it('merges each end into a highway: inside its width at the tip, in its plane, the parapets between them left out on both', () => {
   const openings = openingsFor(world.roads, world.exits)
   for (const { road, index } of ramps) {
     const mine = world.exits.filter((e) => e.kind === 'ramp' && e.lane === index)
-    expect(mine).toHaveLength(4)
+    expect(mine).toHaveLength(6)
     for (const end of [0, 1] as const) {
       const onHighway = mine.find((e) => e.end === end && e.road !== index)!
       const onRamp = mine.find((e) => e.end === end && e.road === index)!
@@ -92,13 +92,28 @@ it('brings each end alongside a highway at deck height, with the parapets betwee
           best = i
         }
       }
-      // Deck beside deck: centre lines apart by the two half-widths and the two parapets, at one height.
-      expect(Math.abs(least - (highway.width / 2 + 0.9 + RAMP.width / 2))).toBeLessThan(0.6)
-      expect(Math.abs(highway.y[best] - road.y[k])).toBeLessThan(0.15)
+      // Two stations from its tip it is inside the highway's width, where the merge puts it…
+      expect(Math.abs(least - offset(highway, 2 / RAMP.lead))).toBeLessThan(0.6)
+      expect(least + RAMP.width / 2).toBeLessThan(highway.width / 2 + 0.6)
+      // …and its tip is wholly inside: no end of it stands beside the road to be seen.
+      const tip = end === 0 ? 0 : road.count - 1
+      let tipOff = Infinity
+      for (let i = Math.max(0, best - 6); i < Math.min(highway.count, best + 7); i++) tipOff = Math.min(tipOff, Math.hypot(highway.x[i] - road.x[tip], highway.z[i] - road.z[tip]))
+      expect(tipOff + RAMP.width / 2).toBeLessThan(highway.width / 2)
+      // Where it turns away it is beside the highway, deck against deck.
+      const turn = end === 0 ? RAMP.lead : road.count - 1 - RAMP.lead
+      let turnOff = Infinity
+      for (let i = 0; i < highway.count; i++) turnOff = Math.min(turnOff, Math.hypot(highway.x[i] - road.x[turn], highway.z[i] - road.z[turn]))
+      expect(Math.abs(turnOff - beside(highway))).toBeLessThan(0.6)
       // The slip road lies on the side of the highway whose parapet is left out…
       const h = right(highway, best)
       const side = Math.sign((road.x[k] - highway.x[best]) * h.rx + (road.z[k] - highway.z[best]) * h.rz)
       expect(side).toBe(onHighway.side)
+      // In the highway's own plane: at the height its surface has that far across, a finger's breadth under, and tilted as it is.
+      const surface = highway.y[best] + crossSlope(highway, best) * side * least
+      expect(surface - road.y[k]).toBeGreaterThan(0)
+      expect(surface - road.y[k]).toBeLessThan(0.12)
+      expect(Math.abs(Math.abs(crossSlope(road, k)) - Math.abs(crossSlope(highway, best)))).toBeLessThan(0.01)
       expect((onHighway.side > 0 ? openings[onHighway.road].right : openings[onHighway.road].left).has(best)).toBe(true)
       // …and the highway on the side of the slip road whose parapet is left out.
       const r = right(road, k)

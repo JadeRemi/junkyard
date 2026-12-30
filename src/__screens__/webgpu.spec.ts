@@ -418,6 +418,8 @@ it('runs on WebGPU and shows sharp, lit surfaces', async () => {
   await shot('62-road-end', 40, { x: 240, y: 135, width: 800, height: 450 })
   // The larger plants of the wastes, each from a few steps off: creosote, juniper, yucca, cactus.
   for (const [name, kind, back] of [['61-creosote', 3, 4.5], ['58-juniper', 4, 9], ['59-yucca', 5, 3.2], ['60-cactus', 6, 6]] as const) {
+    // The land round the eye is strewn a few squares a frame: wait until one of the kind has been.
+    await page.waitForFunction((k) => window.__junkyard!.plant(k) !== null, kind, { timeout: 20_000 }).catch(() => null)
     const found = await page.evaluate(
       ([k, away]) => {
         const p = window.__junkyard!.plant(k)
