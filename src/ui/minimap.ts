@@ -26,6 +26,9 @@ export class Minimap {
   private readonly ground = document.createElement('canvas')
   private readonly top = document.createElement('canvas')
   private readonly place = document.createElement('div')
+  /** A faint N on the rim, where north is: it goes round as the map turns, moved every frame and eased, so it glides. */
+  private readonly north = document.createElement('span')
+  private northAt = 0
   private readonly ctx: CanvasRenderingContext2D
   private readonly over: CanvasRenderingContext2D
   private reach = 320
@@ -54,7 +57,9 @@ export class Minimap {
     this.over = this.top.getContext('2d')!
     this.over.scale(ratio, ratio)
     this.place.className = 'minimap-place'
-    window_.append(this.ground, this.top)
+    this.north.className = 'minimap-north'
+    this.north.textContent = 'N'
+    window_.append(this.ground, this.top, this.north)
     this.root.append(window_, this.place)
     host.append(this.root)
   }
@@ -66,6 +71,13 @@ export class Minimap {
   /** `heading` is the direction of travel in radians, 0 pointing north (−z), clockwise positive. */
   update(x: number, z: number, heading: number, speed: number, dt: number, others: ReadonlyArray<{ x: number; z: number; hostile?: boolean }> = []): void {
     if (this.root.hidden) return
+    // North, on the rim: straight up when the map does not turn; otherwise turned against the heading. Eased toward
+    // where it should be the short way round, every frame — not at the map's own slower pace — so it never steps.
+    const wanted = this.turns ? -heading : 0
+    const off = Math.atan2(Math.sin(wanted - this.northAt), Math.cos(wanted - this.northAt))
+    this.northAt += off * Math.min(1, dt * 12)
+    const rim = SIZE / 2 - 10
+    this.north.style.transform = `translate(${(Math.sin(this.northAt) * rim).toFixed(2)}px, ${(-Math.cos(this.northAt) * rim).toFixed(2)}px)`
     // A map this small does not need redrawing more than twenty times a second.
     this.since += dt
     if (this.since < 0.05) return

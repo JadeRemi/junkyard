@@ -223,3 +223,17 @@ it('lays a pack in wait on hostile ground, that does nothing until a car is well
   for (let step = 0; step < 3 * 30; step++) fleet.update(1 / 30, inside)
   expect(fleet.drones.every((d) => d.mode === 'attack' && d.faction === 'enemy')).toBe(true)
 })
+
+it('leaves a car alone for a while after it has been set down somewhere, and keeps hostile ground clear of where travellers arrive', async () => {
+  const { AMBUSH, placeAmbushes } = await import('./ambush')
+  const zone = placeAmbushes(world)[0]
+  const fleet = new Fleet(world, 0, 0, 0, { ambushes: [zone] })
+  const inside: Quarry = { x: zone.x + zone.radius * 0.3, y: fleet.nav.ground(zone.x, zone.z) + 0.5, z: zone.z, vx: 0, vy: 0, vz: 0 }
+  fleet.hush(10)
+  for (let step = 0; step < 8 * 30; step++) fleet.update(1 / 30, inside)
+  expect(fleet.drones.every((d) => d.faction === 'neutral')).toBe(true)
+  for (let step = 0; step < 4 * 30; step++) fleet.update(1 / 30, inside)
+  expect(fleet.drones.every((d) => d.mode === 'attack')).toBe(true)
+  // With a traveller's point in the middle of what was hostile ground, that ground is hostile no longer.
+  for (const other of placeAmbushes(world, [{ x: zone.x, z: zone.z }])) expect(Math.hypot(other.x - zone.x, other.z - zone.z)).toBeGreaterThanOrEqual(other.radius + AMBUSH.arrival)
+})

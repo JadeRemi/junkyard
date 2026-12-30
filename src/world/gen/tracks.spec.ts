@@ -129,3 +129,28 @@ it('climbs a face back and forth on a shelf cut for it, at a grade a lorry could
   }
   expect(climbing).toBeGreaterThan(0)
 })
+
+it('ends every road that reaches another road on that road, not short of it', () => {
+  for (const world of worlds) {
+    let onHighway = 0
+    let onTrack = 0
+    for (const track of world.tracks) {
+      if (track.last === false) continue
+      const ex = track.x[track.count - 1]
+      const ez = track.z[track.count - 1]
+      let highway = Infinity
+      for (const road of world.roads) for (let i = 0; i < road.count; i++) highway = Math.min(highway, Math.hypot(ex - road.x[i], ez - road.z[i]))
+      let other = Infinity
+      for (const t of world.tracks) {
+        if (t === track) continue
+        for (let i = 0; i < t.count; i++) other = Math.min(other, Math.hypot(ex - t.x[i], ez - t.z[i]))
+      }
+      // On a highway's own station, or on a station of another old road: a hand's breadth, not a car's length.
+      if (highway < 0.05) onHighway++
+      else if (other < 0.05) onTrack++
+      else expect(Math.min(highway, other), `site ${track.site} ends at ${ex.toFixed(0)}, ${(-ez).toFixed(0)}`).toBeGreaterThan(20)
+    }
+    expect(onHighway).toBeGreaterThan(20)
+    expect(onTrack).toBeGreaterThan(5)
+  }
+})

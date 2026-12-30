@@ -32,6 +32,8 @@ export class Hud {
   ) {
     this.root.className = 'hud'
     this.root.hidden = true
+    // Whatever stands above this block stands on it: when a row comes or goes — the gun's, the jet's — they are told how tall it is now.
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => document.documentElement.style.setProperty('--hud-height', `${this.root.offsetHeight}px`)).observe(this.root)
     this.speed.className = 'hud-speed'
     const unit = this.unit
     unit.className = 'hud-unit'

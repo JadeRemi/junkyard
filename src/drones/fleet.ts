@@ -159,6 +159,13 @@ export class Fleet {
   readonly swarms: Swarm[] = []
   /** How many times a drone's numbers went bad and it was put right. */
   mended = 0
+  /** Seconds for which nothing new takes against the car: it has only just arrived somewhere. */
+  private quiet = 0
+
+  /** The car has been set down somewhere all at once: for this long nothing that was not already after it comes for it. */
+  hush(seconds: number): void {
+    this.quiet = Math.max(this.quiet, seconds)
+  }
   private readonly rng: Random
 
   constructor(
@@ -421,6 +428,7 @@ export class Fleet {
 
   /** Moves every drone on by `dt` seconds. */
   update(dt: number, car: Quarry | null): void {
+    this.quiet = Math.max(0, this.quiet - dt)
     for (const d of this.drones) {
       d.bored = Math.max(0, d.bored - dt)
       if (d.mode === 'down') {
@@ -685,6 +693,7 @@ export class Fleet {
       }
       return true
     }
+    if (this.quiet > 0) return false
     if (d.post && car && share >= COMBAT.breaks && (d.mode === 'loiter' || d.mode === 'transit') && Math.hypot(car.x - d.post.x, car.z - d.post.z) < d.keep) {
       d.faction = 'enemy'
       d.mode = 'attack'

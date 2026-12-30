@@ -339,6 +339,22 @@ body {
   height: 176px;
 }
 
+/* North, on the rim: barely there. */
+.minimap-north {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  font-size: 9px;
+  line-height: 12px;
+  text-align: center;
+  letter-spacing: 0;
+  color: rgba(230, 225, 214, 0.34);
+  will-change: transform;
+}
+
 /* A shade over the far edge, where the map runs off into the distance. */
 .minimap::after {
   content: '';
@@ -590,7 +606,7 @@ body {
 .salvage {
   position: fixed;
   right: 16px;
-  bottom: 118px;
+  bottom: calc(24px + var(--hud-height, 94px));
   display: grid;
   grid-template-columns: auto auto;
   align-items: center;

@@ -13,6 +13,8 @@ export const AMBUSH = {
   /** Never nearer each other than this, nor this near where the car starts. */
   apart: 1700,
   clear: 1100,
+  /** How far beyond its edge a place must be from any point a traveller arrives at. */
+  arrival: 260,
 }
 
 export interface Ambush {
@@ -27,7 +29,7 @@ export interface Ambush {
  * The places of a world where drones lie in wait: out in the waste, away from the city, from water and from each
  * other, and not on top of where the car is put down at the start. The same places for the same world.
  */
-export function placeAmbushes(world: Pick<WorldData, 'seed' | 'size' | 'terrain' | 'roads'>): Ambush[] {
+export function placeAmbushes(world: Pick<WorldData, 'seed' | 'size' | 'terrain' | 'roads'>, keepOff: ReadonlyArray<{ x: number; z: number }> = []): Ambush[] {
   const rng = stream(world.seed, 'ambush')
   const t = world.terrain
   const out: Ambush[] = []
@@ -41,6 +43,8 @@ export function placeAmbushes(world: Pick<WorldData, 'seed' | 'size' | 'terrain'
     if (sampleGrid(t, t.city, x, z) > 0.05 || waterAt(t, x, z) > WATER.dry) continue
     if (out.some((o) => Math.hypot(o.x - x, o.z - z) < AMBUSH.apart)) continue
     if (start && Math.hypot(start.x[0] - x, start.z[0] - z) < AMBUSH.clear + radius) continue
+    // Nor over anywhere a traveller is set down: arriving is not walking into it.
+    if (keepOff.some((p) => Math.hypot(p.x - x, p.z - z) < radius + AMBUSH.arrival)) continue
     out.push({ x, z, radius, drones })
   }
   return out

@@ -446,9 +446,15 @@ export class Lab {
     await progress('Models', 0.94)
     lab.carRig.mountTurret(await loadTurret(`${import.meta.env.BASE_URL}models/turret.glb`), lab.materials.set('grime'))
     await progress('Drones', 0.95)
-    lab.ambushes = PARAMS.calm ? [] : placeAmbushes(level)
+    lab.ambushes = PARAMS.calm ? [] : placeAmbushes(level, lab.travel.points)
     lab.fleet = PARAMS.calm ? new Fleet(level) : new Fleet(level, 26, 10, 7, {
-      ambushes: lab.ambushes, carriers: 7, rockets: 5, grenadiers: 5, dodgers: 6, posts: lab.salvage.finds.map((f) => ({ x: f.x, y: sampleGrid(level.terrain, level.terrain.height, f.x, f.z), z: f.z })) })
+      ambushes: lab.ambushes, carriers: 7,
+      rockets: 5,
+      grenadiers: 5,
+      dodgers: 6,
+      // No guard is posted within sight of where a traveller arrives.
+      posts: lab.salvage.finds.filter((f) => !lab.travel.points.some((p) => Math.hypot(p.x - f.x, p.z - f.z) < 190)).map((f) => ({ x: f.x, y: sampleGrid(level.terrain, level.terrain.height, f.x, f.z), z: f.z })),
+    })
     lab.fleetRig = new FleetRig(lab.scene, lab.fleet, lab.materials.set('grime'))
     lab.arrive()
     await progress('Light', 0.97)
@@ -1103,6 +1109,8 @@ export class Lab {
     this.free = false
     this.cameraRig.snap()
     // What is round the new place is made ready now, behind whatever is covering the change.
+    // Nothing takes against a car in the moment it arrives.
+    this.fleet.hush(15)
     this.levelScene.focus(point.x, point.z)
     this.levelScene.scatter.prime(new Vector3(point.x, point.y, point.z), point)
     return null

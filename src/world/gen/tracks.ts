@@ -92,9 +92,11 @@ export function buildTracks(seed: number, terrain: Terrain, roads: Road[], sites
       const xs: number[] = []
       const zs: number[] = []
       const long = back * 2
-      for (let d = 0; d <= long; d += SPACING) {
-        xs.push(ends[0].x + (nx * d))
-        zs.push(ends[0].z + (nz * d))
+      // From one end to the other exactly, in even steps: the roads that lead away start at these two points.
+      const count = Math.round(long / SPACING)
+      for (let k = 0; k <= count; k++) {
+        xs.push(ends[0].x + (nx * long * k) / count)
+        zs.push(ends[0].z + (nz * long * k) / count)
       }
       over.push({ site: -1, width: 6.5, spacing: SPACING, count: xs.length, x: new Float32Array(xs), y: new Float32Array(xs.map((x, k) => sampleGrid(terrain, terrain.height, x, zs[k]))), z: new Float32Array(zs), piece: 0, last: true })
       for (const e of ends) origins.push({ id: -1, x: e.x, z: e.z, radius: 0 })
@@ -175,6 +177,20 @@ export function buildTracks(seed: number, terrain: Terrain, roads: Road[], sites
     let points: Array<[number, number]> = cells.map((k) => [centre(k % CELLS) + jitter[k * 2], centre(Math.floor(k / CELLS)) + jitter[k * 2 + 1]])
     const join = joins.get(end)
     if (join) points[points.length - 1] = [join.x, join.z]
+    else {
+      // It meets an old road laid before it, not a highway: its end is put on that road — on the nearest point of
+      // it — so the two are one surface there, and not two ends a few strides apart.
+      const [ex, ez] = points[points.length - 1]
+      let least = 170
+      for (const other of tracks) {
+        for (let i = 0; i < other.count; i++) {
+          const d = Math.hypot(other.x[i] - ex, other.z[i] - ez)
+          if (d >= least) continue
+          least = d
+          points[points.length - 1] = [other.x[i], other.z[i]]
+        }
+      }
+    }
     points[0] = [site.x, site.z]
     for (const k of cells) made[k] = 1
 
@@ -189,23 +205,30 @@ export function buildTracks(seed: number, terrain: Terrain, roads: Road[], sites
       rounded.push(points[points.length - 1])
       points = rounded
     }
+    // Walked at an even step from its first point to its last, both included: a road that stops a step short of
+    // what it joins has not joined it.
     const xs: number[] = []
     const zs: number[] = []
-    let carry = 0
-    for (let i = 0; i < points.length - 1; i++) {
-      const [ax, az] = points[i]
-      const [bx, bz] = points[i + 1]
-      const length = Math.hypot(bx - ax, bz - az)
-      for (let d = carry; d < length; d += SPACING) {
-        const x = ax + ((bx - ax) * d) / length
-        const z = az + ((bz - az) * d) / length
-        // The road stops at the edge of the site, not in the middle of it.
-        if (Math.hypot(x - site.x, z - site.z) < site.radius * 0.55) continue
-        xs.push(x)
-        zs.push(z)
+    let whole = 0
+    for (let i = 0; i < points.length - 1; i++) whole += Math.hypot(points[i + 1][0] - points[i][0], points[i + 1][1] - points[i][1])
+    const steps = Math.max(1, Math.round(whole / SPACING))
+    let leg = 0
+    let before = 0
+    for (let k = 0; k <= steps; k++) {
+      const d = (whole * k) / steps
+      let span = Math.hypot(points[leg + 1][0] - points[leg][0], points[leg + 1][1] - points[leg][1])
+      while (leg < points.length - 2 && d > before + span) {
+        before += span
+        leg++
+        span = Math.hypot(points[leg + 1][0] - points[leg][0], points[leg + 1][1] - points[leg][1])
       }
-      carry = (carry - length) % SPACING
-      if (carry < 0) carry += SPACING
+      const t = span > 0 ? Math.min(1, (d - before) / span) : 0
+      const x = points[leg][0] + (points[leg + 1][0] - points[leg][0]) * t
+      const z = points[leg][1] + (points[leg + 1][1] - points[leg][1]) * t
+      // The road stops at the edge of the site, not in the middle of it.
+      if (Math.hypot(x - site.x, z - site.z) < site.radius * 0.55) continue
+      xs.push(x)
+      zs.push(z)
     }
     if (xs.length < 4) continue
     const ys = xs.map((x, i) => sampleGrid(terrain, terrain.height, x, zs[i]))
