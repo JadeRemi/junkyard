@@ -129,6 +129,18 @@ export class CityLod {
   }
 
   /** How many chunks have their plainest buildings built in full now. */
+  /** One of each kind of thing the city draws, hidden or not: for having their shaders made before any is met on the road. */
+  samples(): Object3D[] {
+    const found: Object3D[] = []
+    const take = (list: Array<Object3D | null>): void => {
+      for (const o of list) if (o && !o.visible) found.push(o)
+    }
+    for (const chunk of this.chunks.slice(0, 2)) take([...chunk.near, ...chunk.masses, chunk.far])
+    const leafy = this.chunks.find((chunk) => chunk.leaves.length > 0)
+    if (leafy) take([leafy.leaves[0].mesh])
+    return found
+  }
+
   detailed = 0
   /** Set by the level: without it nothing is built in full. */
   detailer: Detailer | null = null

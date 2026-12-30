@@ -388,7 +388,11 @@ export class Car {
       const squeeze = s.freeLength - w.length
       const closing = (before - w.length) / dt
       // Coming down from a leap the dampers are shut hard: the landing is taken up once, not bounced on.
-      const damper = closing * (closing > 0 ? w.axle.bump * (this.landing > 0 ? 2.2 : 1) : w.axle.rebound * (this.landing > 0 ? 4 : 1))
+      // The handbrake held does the same for as long as it is held: a wheel that has found the ground is let up off it
+      // only slowly, so the car that came down bouncing settles. It works through the springs alone — there is nothing
+      // of it in the air, and it never pulls the car down.
+      const held = this.landing > 0 || asked.handbrake
+      const damper = closing * (closing > 0 ? w.axle.bump * (held ? 2.2 : 1) : w.axle.rebound * (asked.handbrake ? 5.5 : this.landing > 0 ? 4 : 1))
       const stop = Math.max(0, s.shortest - w.length) * w.axle.spring * 9
       squeezed[i] = squeeze
       springs[i] = Math.max(0, squeeze * w.axle.spring + damper + stop)

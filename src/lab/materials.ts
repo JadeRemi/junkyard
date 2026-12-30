@@ -1,6 +1,6 @@
-import { Color, type WebGPURenderer } from 'three/webgpu'
+import { Color, type RenderTarget, type WebGPURenderer } from 'three/webgpu'
 import { ASPHALT_TILE_METRES, asphaltSurface } from '../render/materials/procedural/asphalt'
-import { TileBaker, type MaterialSet } from '../render/materials/procedural/bake'
+import { fieldTarget, TileBaker, type MaterialSet } from '../render/materials/procedural/bake'
 import { concreteSurface, FACADE_TILE_METRES } from '../render/materials/procedural/concrete'
 import { EARTH_TILE_METRES, earthSurface } from '../render/materials/procedural/earth'
 import { GRIME_TILE_METRES, grimeSurface } from '../render/materials/procedural/grime'
@@ -43,10 +43,22 @@ export const MATERIAL_NAMES = Object.keys(RECIPES) as MaterialName[]
 export class Materials {
   private readonly bakers = new Map<MaterialName, TileBaker>()
 
+  private readonly field: RenderTarget
+
   constructor(renderer: WebGPURenderer, size: number) {
+    this.field = fieldTarget(size)
     for (const name of MATERIAL_NAMES) {
       const recipe = RECIPES[name]
-      this.bakers.set(name, new TileBaker(renderer, recipe.generate, size, recipe.tileMetres))
+      this.bakers.set(name, new TileBaker(renderer, recipe.generate, size, recipe.tileMetres, this.field))
+    }
+  }
+
+  /** Every tile's shaders made ready, one tile after another, the page awake between them. */
+  async compile(report: (done: number, of: number) => Promise<void>): Promise<void> {
+    let done = 0
+    for (const name of MATERIAL_NAMES) {
+      await this.bakers.get(name)!.compile()
+      await report(++done, MATERIAL_NAMES.length)
     }
   }
 
@@ -60,5 +72,6 @@ export class Materials {
 
   dispose(): void {
     for (const baker of this.bakers.values()) baker.dispose()
+    this.field.dispose()
   }
 }

@@ -86,8 +86,30 @@ const snap = (v: number): number => Math.round(v / MODULE) * MODULE
 const between = (rng: Random, a: number, b: number): number => a + rng() * (b - a)
 const pick = <T>(rng: Random, items: T[]): T => items[Math.floor(rng() * items.length)]
 
+/** The skins a building's structure is made of: whatever of these comes down to the ground can be driven into. */
+const STANDING: Skin[] = ['board', 'panel', 'ribbed', 'cast']
+
+/**
+ * Makes solid everything of a building's structure that stands on the ground and is not already inside something
+ * solid: the buttresses, piers, fins and columns beside the main blocks. Drawn and not solid, a car went through them.
+ */
+function stand(out: Building): void {
+  const inside = (x0: number, z0: number, x1: number, z1: number): boolean => out.footings.some((f) => f.y0 < 0.5 && x0 >= f.x0 - 0.05 && x1 <= f.x1 + 0.05 && z0 >= f.z0 - 0.05 && z1 <= f.z1 + 0.05)
+  for (const skin of STANDING) {
+    const g = out[skin].grounded
+    if (!g) continue
+    for (let k = 0; k < g.length; k += 6) {
+      if (inside(g[k], g[k + 2], g[k + 3], g[k + 5])) continue
+      out.footings.push({ x0: g[k], x1: g[k + 3], z0: g[k + 2], z1: g[k + 5], y0: Math.max(0, g[k + 1]), y1: Math.min(g[k + 4], REACH) })
+    }
+    out[skin].grounded = null
+  }
+}
+
 function empty(): Building {
-  return { facade: new BoxSoup(), board: new BoxSoup(), panel: new BoxSoup(), ribbed: new BoxSoup(), cast: new BoxSoup(), growth: new BoxSoup(), hollow: new BoxSoup(), footings: [], leaves: new LeafSoup(), shafts: [], leafRoom: { left: LEAF.perBuilding } }
+  const out: Building = { facade: new BoxSoup(), board: new BoxSoup(), panel: new BoxSoup(), ribbed: new BoxSoup(), cast: new BoxSoup(), growth: new BoxSoup(), hollow: new BoxSoup(), footings: [], leaves: new LeafSoup(), shafts: [], leafRoom: { left: LEAF.perBuilding } }
+  for (const skin of STANDING) out[skin].grounded = []
+  return out
 }
 
 /** A block of floors: window wall set back behind corner piers, fins and floor bands of real depth. */
@@ -173,7 +195,18 @@ function roof(out: Building, b: Block, rng: Random): void {
     const pz = b.z0 + between(rng, 0.1, 0.9) * (d - pd)
     const ph = between(rng, 3, 9)
     out[pick(rng, ['cast', 'ribbed', 'board'] as Skin[])].add(px, y, pz, px + pw, y + ph, pz + pd)
-    if (rng() < 0.5) s.add(px + pw * 0.4, y + ph, pz + pd * 0.4, px + pw * 0.4 + 0.5, y + ph + between(rng, 12, 40), pz + pd * 0.4 + 0.5)
+    if (rng() < 0.5) {
+      // A mast on the plant room: a pole in three lengths, each slimmer than the one under it, with two yards across
+      // it near the top. (It was one square post of concrete up to forty metres high, and from far off looked like
+      // the wall's own picture pulled up into the sky.)
+      const tall = 6 + ((between(rng, 12, 40) - 12) / 28) * 10
+      const mx = px + pw * 0.4
+      const mz = pz + pd * 0.4
+      const foot = y + ph
+      for (const [from, to, half] of [[0, 0.45, 0.14], [0.45, 0.8, 0.09], [0.8, 1, 0.05]]) s.add(mx - half, foot + tall * from, mz - half, mx + half, foot + tall * to, mz + half)
+      s.add(mx - 1.1, foot + tall * 0.72, mz - 0.04, mx + 1.1, foot + tall * 0.72 + 0.08, mz + 0.04)
+      s.add(mx - 0.04, foot + tall * 0.86, mz - 0.7, mx + 0.04, foot + tall * 0.86 + 0.08, mz + 0.7)
+    }
   }
   const tanks = Math.floor(rng() * 3)
   for (let i = 0; i < tanks; i++) {
@@ -780,6 +813,7 @@ export function plain(lot: Lot, structure: Skin, rng: Random, ruin: number): Bui
     shaft(out, { ...b, y0: low }, d, rng, ruin)
   } else shaft(out, b, { ...d, bandEvery: 1 }, rng, ruin)
   furnish(out, b, fine)
+  stand(out)
   return out
 }
 
@@ -868,5 +902,6 @@ export function building(lot: Lot, archetype: Archetype, rng: Random, ruin: numb
       if (!befallen) overgrow(out, b, leafStream(b, 2))
     } else climb(out, b, leafStream(b, 3), fate === 'ruined' ? 0.1 : 0.035, 22)
   }
+  stand(out)
   return out
 }

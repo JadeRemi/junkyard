@@ -1,4 +1,4 @@
-import { float, max, normalize, texture, uniform, uv, vec2, vec3, vec4, sqrt } from 'three/tsl'
+import { array, float, max, normalize, texture, uniform, uv, vec2, vec3, vec4, vertexIndex, sqrt } from 'three/tsl'
 import {
   HalfFloatType,
   LinearFilter,
@@ -31,8 +31,16 @@ export interface MaterialSet {
   tileMetres: number
 }
 
+/** Where the three corners of a picture that fills its target go: the same as the renderer's own, so the shader is the same. */
+const FILLS = vec4(array([-1, -1, 3] as never).element(vertexIndex) as unknown as F, array([3, -1, -1] as never).element(vertexIndex) as unknown as F, 0, 1)
+
 const AO_DIRECTIONS = 8
 const AO_RADII = [2.5, 8]
+
+/** What a tile is first worked out into: its height at full precision, read again for the slopes. One serves every tile in turn. */
+export function fieldTarget(size: number): RenderTarget {
+  return target(size, true, false)
+}
 
 function target(size: number, half: boolean, mips: boolean): RenderTarget {
   const rt = new RenderTarget(size, size, { depthBuffer: false, type: half ? HalfFloatType : UnsignedByteType })
@@ -52,7 +60,6 @@ export class TileBaker {
   private readonly damage = uniform(0)
   private readonly tone = uniform(new Vector3(0.5, 0.5, 0.5))
   private readonly seed = uniform(new Vector2())
-  private readonly field: RenderTarget
   private readonly colour: RenderTarget
   private readonly detail: RenderTarget
   private readonly fieldMaterial = new NodeMaterial()
@@ -65,8 +72,8 @@ export class TileBaker {
     generate: TileGenerator,
     size: number,
     tileMetres: number,
+    private readonly field: RenderTarget,
   ) {
-    this.field = target(size, true, false)
     this.colour = target(size, false, true)
     this.detail = target(size, false, true)
     this.set = { colour: this.colour.texture, detail: this.detail.texture, tileMetres }
@@ -98,6 +105,30 @@ export class TileBaker {
     this.detailMaterial.fragmentNode = vec4(normal.xy.mul(0.5).add(0.5), centre.y, occlusion)
   }
 
+  /** Has the three shaders a tile is drawn with made ready aside, so that drawing it does not hold the page up. */
+  async compile(): Promise<void> {
+    const previous = this.renderer.getRenderTarget()
+    for (const [material, into] of [[this.fieldMaterial, this.field], [this.colourMaterial, this.colour], [this.detailMaterial, this.detail]] as Array<[NodeMaterial, RenderTarget]>) {
+      this.quad.material = material
+      this.renderer.setRenderTarget(into)
+      // Made ready as it will be drawn: with no depth, and with the corners a full-screen picture is given when it is
+      // drawn. Neither is assumed when shaders are asked for ahead, and a shader that differs by either is built twice.
+      const depth = this.renderer.depth
+      const corners = material.vertexNode
+      this.renderer.depth = false
+      material.vertexNode = FILLS
+      let made: Promise<void>
+      try {
+        made = this.renderer.compileAsync(this.quad, this.quad.camera)
+      } finally {
+        material.vertexNode = corners
+        this.renderer.depth = depth
+      }
+      this.renderer.setRenderTarget(previous)
+      await made
+    }
+  }
+
   bake(look: TileLook): void {
     this.age.value = look.age
     this.damage.value = look.damage
@@ -111,7 +142,6 @@ export class TileBaker {
   }
 
   dispose(): void {
-    this.field.dispose()
     this.colour.dispose()
     this.detail.dispose()
     this.fieldMaterial.dispose()

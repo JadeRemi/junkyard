@@ -34,23 +34,67 @@ export function joinArrays(parts: MeshArrays[]): MeshArrays {
   return joined
 }
 
+/** Numbers gathered in a block that doubles when full: no list of boxed numbers, nothing to clear up after. */
+export class Run<T extends Float32Array | Uint32Array> {
+  length = 0
+
+  constructor(private data: T) {}
+
+  push(...values: number[]): void {
+    const need = this.length + values.length
+    if (need > this.data.length) {
+      const grown = new (this.data.constructor as new (n: number) => T)(Math.max(need, this.data.length * 2))
+      grown.set(this.data.subarray(0, this.length))
+      this.data = grown
+    }
+    for (let i = 0; i < values.length; i++) this.data[this.length + i] = values[i]
+    this.length = need
+  }
+
+  /** Three at once, without the list a call of any length makes. */
+  three(a: number, b: number, c: number): void {
+    if (this.length + 3 > this.data.length) this.push(a, b, c)
+    else {
+      this.data[this.length] = a
+      this.data[this.length + 1] = b
+      this.data[this.length + 2] = c
+      this.length += 3
+    }
+  }
+
+  at(i: number): number {
+    return this.data[i]
+  }
+
+  copy(): T {
+    return this.data.slice(0, this.length) as T
+  }
+}
+
 /**
  * Axis-aligned boxes gathered into one mesh. UVs are world metres — along the wall and up it — so a
  * material runs unbroken across neighbouring boxes and its floors and bays land on the same grid
  * everywhere.
  */
 export class BoxSoup {
-  private readonly positions: number[] = []
-  private readonly normals: number[] = []
-  private readonly uvs: number[] = []
-  private readonly indices: number[] = []
+  private readonly positions = new Run(new Float32Array(72))
+  private readonly normals = new Run(new Float32Array(72))
+  private readonly uvs = new Run(new Float32Array(48))
+  private readonly indices = new Run(new Uint32Array(36))
 
   get empty(): boolean {
     return this.indices.length === 0
   }
 
+  /**
+   * When set, every box added that stands on the ground and is big enough to stop a car is also written here,
+   * six numbers each (x0, y0, z0, x1, y1, z1): what is drawn there can then be made solid.
+   */
+  grounded: number[] | null = null
+
   add(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void {
     if (x1 - x0 < 1e-4 || y1 - y0 < 1e-4 || z1 - z0 < 1e-4) return
+    if (this.grounded && y0 < 0.45 && y1 - y0 >= 1.1 && x1 - x0 >= 0.28 && z1 - z0 >= 0.28) this.grounded.push(x0, y0, z0, x1, y1, z1)
     this.quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], 2, 1)
     this.quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], 2, 1)
     this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], 0, 1)
@@ -85,9 +129,9 @@ export class BoxSoup {
       const base = this.positions.length / 3
       corners.forEach((c, i) => {
         const p = place(c[0], c[1], c[2])
-        this.positions.push(p[0], p[1], p[2])
+        this.positions.three(p[0], p[1], p[2])
         const n = turn(normal[0], normal[1], normal[2])
-        this.normals.push(n[0], n[1], n[2])
+        this.normals.three(n[0], n[1], n[2])
         this.uvs.push(uvs[i][0], uvs[i][1])
       })
       this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
@@ -174,10 +218,10 @@ export class BoxSoup {
   /** Appends another soup's boxes to this one, moved by an offset. */
   take(other: BoxSoup, dx = 0, dy = 0, dz = 0): void {
     const base = this.positions.length / 3
-    for (let i = 0; i < other.positions.length; i += 3) this.positions.push(other.positions[i] + dx, other.positions[i + 1] + dy, other.positions[i + 2] + dz)
-    for (const v of other.normals) this.normals.push(v)
-    for (const v of other.uvs) this.uvs.push(v)
-    for (const i of other.indices) this.indices.push(base + i)
+    for (let i = 0; i < other.positions.length; i += 3) this.positions.push(other.positions.at(i) + dx, other.positions.at(i + 1) + dy, other.positions.at(i + 2) + dz)
+    for (let i = 0; i < other.normals.length; i++) this.normals.push(other.normals.at(i))
+    for (let i = 0; i < other.uvs.length; i++) this.uvs.push(other.uvs.at(i))
+    for (let i = 0; i < other.indices.length; i++) this.indices.push(base + other.indices.at(i))
   }
 
   /** Appends another soup's boxes turned by `yaw` about the vertical through its own origin, then moved. */
@@ -186,33 +230,33 @@ export class BoxSoup {
     const c = Math.cos(yaw)
     const s = Math.sin(yaw)
     for (let i = 0; i < other.positions.length; i += 3) {
-      const x = other.positions[i]
-      const z = other.positions[i + 2]
-      this.positions.push(dx + x * c + z * s, other.positions[i + 1] + dy, dz - x * s + z * c)
+      const x = other.positions.at(i)
+      const z = other.positions.at(i + 2)
+      this.positions.three(dx + x * c + z * s, other.positions.at(i + 1) + dy, dz - x * s + z * c)
     }
     for (let i = 0; i < other.normals.length; i += 3) {
-      const x = other.normals[i]
-      const z = other.normals[i + 2]
-      this.normals.push(x * c + z * s, other.normals[i + 1], -x * s + z * c)
+      const x = other.normals.at(i)
+      const z = other.normals.at(i + 2)
+      this.normals.three(x * c + z * s, other.normals.at(i + 1), -x * s + z * c)
     }
-    for (const v of other.uvs) this.uvs.push(v)
-    for (const i of other.indices) this.indices.push(base + i)
+    for (let i = 0; i < other.uvs.length; i++) this.uvs.push(other.uvs.at(i))
+    for (let i = 0; i < other.indices.length; i++) this.indices.push(base + other.indices.at(i))
   }
 
   arrays(): MeshArrays {
     return {
-      positions: new Float32Array(this.positions),
-      normals: new Float32Array(this.normals),
-      uvs: new Float32Array(this.uvs),
-      indices: new Uint32Array(this.indices),
+      positions: this.positions.copy(),
+      normals: this.normals.copy(),
+      uvs: this.uvs.copy(),
+      indices: this.indices.copy(),
     }
   }
 
   private quad(a: number[], b: number[], c: number[], d: number[], normal: number[], uAxis: number, vAxis: number): void {
     const base = this.positions.length / 3
     for (const p of [a, b, c, d]) {
-      this.positions.push(p[0], p[1], p[2])
-      this.normals.push(normal[0], normal[1], normal[2])
+      this.positions.three(p[0], p[1], p[2])
+      this.normals.three(normal[0], normal[1], normal[2])
       this.uvs.push(p[uAxis], p[vAxis])
     }
     this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3)

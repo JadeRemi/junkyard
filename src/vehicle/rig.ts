@@ -176,7 +176,7 @@ export class CarRig {
   flame(level: number, out: Vector3): void {
     this.fittings.flame.visible = level > 0.01
     this.fittings.burn.value = level
-    this.fittings.flame.scale.set(0.8 + level * 0.3, 0.8 + level * 0.3, 0.35 + level * 0.75)
+    this.fittings.flame.scale.set(0.85 + level * 0.15, 0.85 + level * 0.15, 0.4 + level * 0.6)
     const [x, y, z] = this.fittings.nozzle
     out.set(x, y, z).applyQuaternion(this.group.quaternion).add(this.group.position)
   }
@@ -304,7 +304,7 @@ export class CarRig {
     const spec = this.car.spec
     this.car.wheels.forEach((w, i) => {
       const wheel = this.body.wheels[i]
-      wheel.position.set(w.side * w.axle.halfTrack, spec.mountRise - w.length, -w.axle.ahead)
+      wheel.position.set(w.side * w.axle.halfTrack, Math.min(this.body.axle, spec.mountRise - w.length), -w.axle.ahead)
       this.steer.setFromAxisAngle(UP, -w.steer + this.bent[i].toe)
       this.roll.setFromAxisAngle(AXLE, -w.angle)
       this.lean.setFromAxisAngle(ALONG, this.bent[i].camber)

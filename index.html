@@ -16,6 +16,11 @@
       #loading p { display: flex; justify-content: space-between; margin: 12px 0 0; letter-spacing: 0.12em; text-transform: uppercase; color: #8d887c; }
       #loading.failed .loading-stage { color: #f0b9a8; }
       #loading.failed .loading-fill { background: #b4503c; }
+      .loading-slow { min-height: 2.6em; margin: 14px 0 0; color: #8d887c; font-size: 11px; line-height: 1.3; letter-spacing: 0.04em; }
+      .bootlog { position: fixed; left: 12px; top: 12px; z-index: 40; max-width: min(720px, 92vw); max-height: 86vh; overflow: auto; padding: 12px; background: rgba(20, 19, 15, 0.94); border: 1px solid rgba(230, 225, 214, 0.25); color: #e6e1d6; font: 11px/1.45 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+      .bootlog pre { margin: 10px 0 0; white-space: pre-wrap; user-select: text; }
+      .bootlog button { margin-right: 8px; padding: 5px 12px; background: #d9a441; border: 0; color: #14130f; font: inherit; letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; }
+      .bootlog button:focus-visible { outline: 2px solid #e6e1d6; outline-offset: 2px; }
     </style>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 8 8%27%3E%3Crect width=%278%27 height=%278%27 fill=%27%2314130f%27/%3E%3Crect x=%271%27 y=%273%27 width=%276%27 height=%272%27 fill=%27%23d9a441%27/%3E%3C/svg%3E" />
     <title>junkyard</title>
@@ -28,6 +33,7 @@
         <h1>Junkyard</h1>
         <div class="loading-bar"><span class="loading-fill"></span></div>
         <p><span class="loading-stage">Starting</span><span class="loading-seed"></span></p>
+        <div class="loading-slow"></div>
       </div>
     </div>
     <div id="status" role="status"></div>

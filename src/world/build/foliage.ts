@@ -1,5 +1,5 @@
 import type { Random } from '../../core/rng'
-import type { MeshArrays } from './boxes'
+import { Run, type MeshArrays } from './boxes'
 
 type V = [number, number, number]
 
@@ -33,9 +33,9 @@ const clamp = (v: number): number => Math.min(1, Math.max(0, v))
  * the wind moves it.
  */
 export class LeafSoup {
-  private readonly positions: number[] = []
-  private readonly normals: number[] = []
-  private readonly colors: number[] = []
+  private readonly positions = new Run(new Float32Array(1152))
+  private readonly normals = new Run(new Float32Array(1152))
+  private readonly colors = new Run(new Float32Array(1152))
 
   get empty(): boolean {
     return this.positions.length === 0
@@ -46,18 +46,27 @@ export class LeafSoup {
   }
 
   private point(p: V, n: V, light: number, kind: number, sway: number): void {
-    this.positions.push(p[0], p[1], p[2])
-    this.normals.push(n[0], n[1], n[2])
-    this.colors.push(light, kind, sway)
+    this.positions.three(p[0], p[1], p[2])
+    this.normals.three(n[0], n[1], n[2])
+    this.colors.three(light, kind, sway)
   }
 
   /** One leaf: from its stalk at `root` out along `dir`, widest a little before half way. */
   leaf(root: V, dir: V, across: V, length: number, width: number, n: V, light: number, tint: number, sway: number): void {
-    const end: V = [root[0] + dir[0] * length, root[1] + dir[1] * length, root[2] + dir[2] * length]
-    const mid: V = [root[0] + dir[0] * length * 0.42, root[1] + dir[1] * length * 0.42, root[2] + dir[2] * length * 0.42]
-    const a: V = [mid[0] + across[0] * width, mid[1] + across[1] * width, mid[2] + across[2] * width]
-    const c: V = [mid[0] - across[0] * width, mid[1] - across[1] * width, mid[2] - across[2] * width]
-    for (const p of [root, a, end, root, end, c]) this.point(p, n, p === root ? light * 0.8 : light, tint, p === root ? sway * 0.6 : sway)
+    const ex = root[0] + dir[0] * length
+    const ey = root[1] + dir[1] * length
+    const ez = root[2] + dir[2] * length
+    const mx = root[0] + dir[0] * length * 0.42
+    const my = root[1] + dir[1] * length * 0.42
+    const mz = root[2] + dir[2] * length * 0.42
+    const wx = across[0] * width
+    const wy = across[1] * width
+    const wz = across[2] * width
+    this.positions.push(root[0], root[1], root[2], mx + wx, my + wy, mz + wz, ex, ey, ez, root[0], root[1], root[2], ex, ey, ez, mx - wx, my - wy, mz - wz)
+    this.normals.push(n[0], n[1], n[2], n[0], n[1], n[2], n[0], n[1], n[2], n[0], n[1], n[2], n[0], n[1], n[2], n[0], n[1], n[2])
+    const low = light * 0.8
+    const held = sway * 0.6
+    this.colors.push(low, tint, held, light, tint, sway, light, tint, sway, low, tint, held, light, tint, sway, light, tint, sway)
   }
 
   /** A three-sided stem from `a` to `b`. */
@@ -87,21 +96,38 @@ export class LeafSoup {
     const c = Math.cos(yaw)
     const s = Math.sin(yaw)
     for (let i = 0; i < other.positions.length; i += 3) {
-      const x = other.positions[i]
-      const z = other.positions[i + 2]
-      this.positions.push(dx + x * c + z * s, other.positions[i + 1] + dy, dz - x * s + z * c)
-      const nx = other.normals[i]
-      const nz = other.normals[i + 2]
-      this.normals.push(nx * c + nz * s, other.normals[i + 1], -nx * s + nz * c)
+      const x = other.positions.at(i)
+      const z = other.positions.at(i + 2)
+      this.positions.three(dx + x * c + z * s, other.positions.at(i + 1) + dy, dz - x * s + z * c)
+      const nx = other.normals.at(i)
+      const nz = other.normals.at(i + 2)
+      this.normals.three(nx * c + nz * s, other.normals.at(i + 1), -nx * s + nz * c)
+      this.colors.three(other.colors.at(i), other.colors.at(i + 1), other.colors.at(i + 2))
     }
-    for (const v of other.colors) this.colors.push(v)
+  }
+
+  /**
+   * The same leaves held small: which way each faces and what it is are told well enough in a byte apiece,
+   * and nothing is said twice. There are millions; this is most of what the city keeps in memory.
+   */
+  packed(): { positions: Float32Array; normals: Int8Array; colors: Uint8Array } {
+    const count = this.positions.length / 3
+    const normals = new Int8Array(count * 4)
+    const colors = new Uint8Array(count * 4)
+    for (let i = 0; i < count; i++) {
+      for (let k = 0; k < 3; k++) {
+        normals[i * 4 + k] = Math.round(Math.max(-1, Math.min(1, this.normals.at(i * 3 + k))) * 127)
+        colors[i * 4 + k] = Math.round(Math.max(0, Math.min(1, this.colors.at(i * 3 + k))) * 255)
+      }
+    }
+    return { positions: this.positions.copy(), normals, colors }
   }
 
   arrays(): MeshArrays {
     const count = this.positions.length / 3
     const indices = new Uint32Array(count)
     for (let i = 0; i < count; i++) indices[i] = i
-    return { positions: new Float32Array(this.positions), normals: new Float32Array(this.normals), uvs: new Float32Array(count * 2), indices, colors: new Float32Array(this.colors) }
+    return { positions: this.positions.copy(), normals: this.normals.copy(), uvs: new Float32Array(count * 2), indices, colors: this.colors.copy() }
   }
 }
 

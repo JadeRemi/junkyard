@@ -14,7 +14,7 @@ export interface Targetable {
 }
 
 export type DroneKind = 'scout' | 'hauler'
-type Mode = 'transit' | 'loiter' | 'inspect' | 'attack' | 'flee' | 'yield' | 'landing' | 'landed' | 'takeoff' | 'tumble' | 'down'
+type Mode = 'patrol' | 'escort' | 'transit' | 'loiter' | 'inspect' | 'attack' | 'flee' | 'yield' | 'landing' | 'landed' | 'takeoff' | 'tumble' | 'down'
 
 /** How high a drone's middle is above the ground when it stands on it, by kind. */
 export const STANDS: Record<DroneKind, number> = { scout: 0.3, hauler: 0.95 }
@@ -45,6 +45,37 @@ export interface Drone extends Targetable {
   hull: Hull
   /** A raider is an enemy from the start and comes for the car when it sees it; the rest fight only when shot at. */
   readonly raider: boolean
+  /** How big it is beside the ordinary one of its kind: 1 unless it flies in a swarm, where they come in sizes. */
+  readonly scale: number
+  /** Which swarm it flies in, or −1; and its place in it: to the right of the one that leads, above it, and behind. */
+  readonly swarm: number
+  readonly slot: Vec3
+}
+
+/** Several drones that go about together, round and round the same few places. */
+export interface Swarm {
+  /** Its drones, the one that leads first; when that one is lost the next leads. */
+  members: Drone[]
+  /** The places it goes round, as nodes of the navigation graph, and which it is making for. */
+  round: number[]
+  leg: number
+  /** Which way it is going, radians, turned slowly so the swarm wheels and does not snap. */
+  heading: number
+  /** The pace all of it keeps: what its slowest can hold with something in hand. */
+  pace: number
+}
+
+/** How swarms are made up. */
+export const SWARM = {
+  /** Fewest and most drones in one. */
+  count: [5, 9] as [number, number],
+  /** Smallest and largest a small one may be beside an ordinary scout; and the same for the big one each swarm is led by. */
+  small: [0.45, 0.95] as [number, number],
+  large: [1.2, 1.7] as [number, number],
+  /** One swarm in this many is of raiders. */
+  hostile: 2,
+  /** Seconds a whole swarm stays roused when one of it is shot at. */
+  roused: 50,
 }
 
 /** What the drones need to know about the car. */
@@ -70,16 +101,133 @@ const LOSE = 280
 export class Fleet {
   readonly drones: Drone[] = []
   readonly nav: NavGraph
+  readonly swarms: Swarm[] = []
   private readonly rng: Random
 
   constructor(
     world: WorldData,
     scouts = 26,
     haulers = 10,
+    swarms = 0,
   ) {
     this.nav = new NavGraph(world)
     this.rng = stream(world.seed, 'drones')
     for (let i = 0; i < scouts + haulers; i++) this.spawn(i < scouts ? 'scout' : 'hauler')
+    // A stream of their own, so that having swarms or not changes nothing about the drones that fly alone.
+    const rng = stream(world.seed, 'swarms')
+    for (let k = 0; k < swarms; k++) this.gather(rng, k)
+  }
+
+  /**
+   * Makes one swarm: a big craft to lead, and smaller ones of several sizes about and behind it, each with a place
+   * of its own; and a round of a few places for it to fly, over and over.
+   */
+  private gather(rng: Random, index: number): void {
+    const nodes = this.nav.nodes
+    const round: number[] = []
+    for (let tries = 0; tries < 60 && round.length < 4; tries++) {
+      const i = Math.floor(rng() * nodes.length)
+      if (nodes[i].links.length === 0 || round.includes(i)) continue
+      if (round.length > 0) {
+        const last = nodes[round[round.length - 1]]
+        const apart = Math.hypot(nodes[i].x - last.x, nodes[i].z - last.z)
+        if (apart < 500 || apart > 2600 || this.nav.route(round[round.length - 1], i).length < 2) continue
+      }
+      round.push(i)
+    }
+    if (round.length < 2) return
+    const hostile = index % SWARM.hostile === SWARM.hostile - 1
+    const count = SWARM.count[0] + Math.floor(rng() * (SWARM.count[1] - SWARM.count[0] + 1))
+    const home = nodes[round[0]]
+    const members: Drone[] = []
+    for (let i = 0; i < count; i++) {
+      const lead = i === 0
+      // The one that leads is a heavy craft or a big scout; now and then a second heavy one flies in the middle of the rest.
+      const kind: DroneKind = (lead && rng() < 0.5) || (i === 1 && rng() < 0.3) ? 'hauler' : 'scout'
+      const scale = kind === 'hauler' ? 0.8 + rng() * 0.6 : lead ? SWARM.large[0] + rng() * (SWARM.large[1] - SWARM.large[0]) : SWARM.small[0] + rng() * rng() * (SWARM.small[1] - SWARM.small[0]) * 1.6
+      const base = kind === 'scout' ? SCOUT : HAULER
+      // The bigger, the slower to answer and the slower to turn; the smaller, the quicker.
+      const spec: DroneSpec = { size: base.size * scale, maxSpeed: base.maxSpeed / Math.sqrt(scale), maxAccel: base.maxAccel / scale, maxClimb: base.maxClimb / Math.sqrt(scale), response: base.response * scale, yawRate: base.yawRate / scale }
+      const row = Math.floor((i + 1) / 2)
+      const slot: Vec3 = lead ? { x: 0, y: 0, z: 0 } : { x: (i % 2 === 0 ? 1 : -1) * (5 + row * 5.5 + rng() * 3), y: (rng() - 0.4) * 7, z: 4 + row * 5 + rng() * 4 }
+      const state = droneAt(home.x + slot.x, home.y + slot.y + 4, home.z + slot.z, 0)
+      const full = COMBAT.hull[kind] * scale * scale
+      const drone: Drone = {
+        id: this.drones.length,
+        kind,
+        spec,
+        state,
+        position: { x: state.x, y: state.y, z: state.z },
+        velocity: { x: 0, y: 0, z: 0 },
+        radius: spec.size / 2,
+        faction: hostile ? 'enemy' : 'neutral',
+        alive: true,
+        hull: { ...hullFor(kind), points: full, full },
+        raider: hostile,
+        scale,
+        swarm: this.swarms.length,
+        slot,
+        mode: lead ? 'patrol' : 'escort',
+        path: [],
+        goal: round[0],
+        timer: 0,
+        bored: 0,
+        side: rng() < 0.5 ? -1 : 1,
+        phase: rng() * Math.PI * 2,
+        power: 1,
+        tumble: 0,
+        spin: { x: 0, y: 0, z: 0 },
+      }
+      members.push(drone)
+      this.drones.push(drone)
+    }
+    // Scouts are far quicker than a heavy craft: the swarm goes at what its slowest can keep up without straining.
+    const pace = Math.min(...members.map((d) => d.spec.maxSpeed)) * 0.55
+    this.swarms.push({ members, round, leg: 0, heading: 0, pace })
+  }
+
+  /** The one a swarm follows: the first of it still flying under its own control. */
+  private lead(swarm: Swarm): Drone | null {
+    return swarm.members.find((d) => d.alive && d.mode !== 'down' && d.mode !== 'tumble' && d.mode !== 'flee') ?? null
+  }
+
+  /**
+   * What a drone of a swarm does when nothing else has hold of it: the one that leads flies the round, the rest
+   * keep their places on it. One that has been off fighting, or thrown about, comes back to this.
+   */
+  private flock(d: Drone): void {
+    const swarm = this.swarms[d.swarm]
+    const lead = this.lead(swarm)
+    if (lead !== d) {
+      d.mode = 'escort'
+      return
+    }
+    if (d.mode !== 'patrol') {
+      d.mode = 'patrol'
+      d.path = []
+    }
+    const s = d.state
+    while (d.path.length > 0) {
+      const next = d.path[0]
+      if (Math.hypot(next.x - s.x, next.y - s.y, next.z - s.z) > 14 + swarm.pace * 0.45) break
+      d.path.shift()
+    }
+    if (d.path.length === 0) {
+      swarm.leg = (swarm.leg + 1) % swarm.round.length
+      d.goal = swarm.round[swarm.leg]
+      const route = this.nav.route(this.nav.nearest(d.position), d.goal)
+      d.path = route.length > 0 ? this.nav.flight(route) : []
+      if (d.path.length === 0) {
+        const n = this.nav.nodes[d.goal]
+        d.path = [{ x: n.x, y: n.y, z: n.z }]
+      }
+    }
+    const speed = Math.hypot(s.vx, s.vz)
+    if (speed > 2) {
+      const want = Math.atan2(s.vx, -s.vz)
+      const off = Math.atan2(Math.sin(want - swarm.heading), Math.cos(want - swarm.heading))
+      swarm.heading += off * 0.03
+    }
   }
 
   /** Moves every drone on by `dt` seconds. */
@@ -145,6 +293,9 @@ export class Fleet {
       alive: true,
       hull: hullFor(kind),
       raider,
+      scale: 1,
+      swarm: -1,
+      slot: { x: 0, y: 0, z: 0 },
       mode: 'transit',
       path: [],
       goal: start,
@@ -196,6 +347,10 @@ export class Fleet {
     const toCar = car ? Math.hypot(car.x - s.x, car.y - s.y, car.z - s.z) : Infinity
 
     if ((d.faction === 'enemy' || d.raider) && this.fight(d, dt, car, toCar)) return
+    if (d.swarm >= 0) {
+      this.flock(d)
+      return
+    }
 
     const ground = this.nav.ground(s.x, s.z) + STANDS[d.kind]
     if (d.mode === 'landing') {
@@ -312,7 +467,7 @@ export class Fleet {
       }
       return true
     }
-    if (d.raider && car && d.bored === 0 && share >= COMBAT.breaks && toCar < COMBAT.sight && (d.mode === 'transit' || d.mode === 'loiter')) {
+    if (d.raider && car && d.bored === 0 && share >= COMBAT.breaks && toCar < COMBAT.sight && (d.mode === 'transit' || d.mode === 'loiter' || d.mode === 'patrol' || d.mode === 'escort')) {
       d.mode = 'attack'
       d.timer = 60
       return true
@@ -355,6 +510,28 @@ export class Fleet {
       return { x: -s.vx * 0.8, y: -Math.min(d.spec.maxClimb * 0.6, above * 0.7 + 0.35), z: -s.vz * 0.8 }
     }
     if (d.mode === 'takeoff') return { x: 0, y: d.spec.maxClimb * 0.8, z: 0 }
+    if (d.mode === 'patrol' && d.path.length > 0) {
+      const pace = this.swarms[d.swarm].pace
+      const next = d.path[0]
+      const far = Math.hypot(next.x - s.x, next.y - s.y, next.z - s.z) || 1
+      return { x: ((next.x - s.x) / far) * pace, y: ((next.y - s.y) / far) * pace, z: ((next.z - s.z) / far) * pace }
+    }
+    if (d.mode === 'escort') {
+      const swarm = this.swarms[d.swarm]
+      const lead = this.lead(swarm)
+      if (lead && lead !== d) {
+        // Its own place beside, above and behind the one that leads, in the frame of the way the swarm is going; it
+        // drifts about that place a little, as nothing that flies holds perfectly still on another.
+        const cos = Math.cos(swarm.heading)
+        const sin = Math.sin(swarm.heading)
+        const wander = Math.sin(d.phase + lead.state.x * 0.013 + lead.state.z * 0.011) * 1.6
+        const tx = lead.state.x + cos * (d.slot.x + wander) - sin * d.slot.z
+        const tz = lead.state.z + sin * (d.slot.x + wander) + cos * d.slot.z
+        const ty = Math.max(lead.state.y + d.slot.y, this.nav.ground(tx, tz) + CLEARANCE * 0.8)
+        return { x: (tx - s.x) * 0.8 + lead.state.vx, y: (ty - s.y) * 1 + lead.state.vy, z: (tz - s.z) * 0.8 + lead.state.vz }
+      }
+      return { x: 0, y: 0, z: 0 }
+    }
     if (d.mode === 'transit' && d.path.length > 0) {
       const next = d.path[0]
       const dx = next.x - s.x
@@ -386,6 +563,16 @@ export class Fleet {
   hurt(d: Drone, speed: number, rotor: boolean, kick: Vec3): { dealt: number; lostRotor: boolean; destroyed: boolean } {
     if (d.mode === 'down' || !d.alive) return { dealt: 0, lostRotor: false, destroyed: false }
     const done = damage(d.kind, d.hull, speed, rotor)
+    // Shoot at one of a swarm and all of it turns on the car.
+    if (d.swarm >= 0) {
+      for (const other of this.swarms[d.swarm].members) {
+        if (other === d || !other.alive || other.mode === 'down' || other.mode === 'tumble' || other.mode === 'flee') continue
+        other.faction = 'enemy'
+        other.mode = 'attack'
+        other.timer = Math.max(other.timer, SWARM.roused)
+        other.bored = 0
+      }
+    }
     if (done.destroyed) this.finish(d, kick)
     else if (done.lostRotor) this.strike(d, kick, 0.45)
     else {

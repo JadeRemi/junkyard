@@ -17,6 +17,8 @@ export const PARAMS = {
   seed: number('seed', 2026),
   /** Ignore saved settings and start from defaults. */
   fresh: query.has('fresh'),
+  /** Show what loading did, this visit and the last, to be copied out. */
+  bootlog: query.has('bootlog'),
   /** Stop the loop after this many frames; 0 runs until the page closes. */
   quitAfter: number('quit', 0),
 }

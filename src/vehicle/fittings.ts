@@ -1,6 +1,6 @@
 import type { BodyPart } from '../game/economy'
-import { float, mix, mx_noise_float, positionLocal, smoothstep, time, uniform, vec3 } from 'three/tsl'
-import { AdditiveBlending, BoxGeometry, ConeGeometry, CylinderGeometry, DoubleSide, Group, Mesh, MeshBasicNodeMaterial, TorusGeometry, Vector3, type Material } from 'three/webgpu'
+import { float, mix, mrt, mx_noise_float, normalView, positionGeometry, positionWorld, screenUV, smoothstep, time, uniform, vec2, vec3, vec4, viewportSharedTexture } from 'three/tsl'
+import { AdditiveBlending, BoxGeometry, ConeGeometry, CylinderGeometry, DoubleSide, Group, Mesh, MeshBasicNodeMaterial, TorusGeometry, Vector3, type Material, type Node } from 'three/webgpu'
 import type { MaterialSet } from '../render/materials/procedural/bake'
 import { mergeStatic } from '../render/merge'
 import type { CarSpec } from './car'
@@ -115,50 +115,90 @@ export function buildFittings(spec: CarSpec, grime: MaterialSet): Fittings {
     return set
   })
 
-  // The jet, under the tail on the centre line. Backward is +z.
+  // The jet, under the tail on the centre line: a round pipe a hand and a half across. Backward is +z.
   const jet = new Group()
-  const y = bottom + 0.13
+  const bore = 0.15
+  const y = bottom + bore + 0.05
   const tail = hz + 0.02
-  const pipe = new Mesh(new CylinderGeometry(0.085, 0.1, 0.62, 18, 1, true), scorched)
+  const pipe = new Mesh(new CylinderGeometry(bore, bore + 0.015, 0.7, 28, 1, true), scorched)
   pipe.rotation.x = Math.PI / 2
-  pipe.position.set(0, y, tail - 0.2)
-  const intake = new Mesh(new CylinderGeometry(0.1, 0.06, 0.16, 18), steel)
+  pipe.position.set(0, y, tail - 0.22)
+  const intake = new Mesh(new CylinderGeometry(bore + 0.015, 0.1, 0.18, 28), steel)
   intake.rotation.x = Math.PI / 2
-  intake.position.set(0, y, tail - 0.59)
-  const lip = new Mesh(new TorusGeometry(0.088, 0.012, 6, 18), bright)
-  lip.position.set(0, y, tail + 0.11)
-  const core = new Mesh(new ConeGeometry(0.045, 0.2, 12), steel)
+  intake.position.set(0, y, tail - 0.66)
+  const lip = new Mesh(new TorusGeometry(bore + 0.004, 0.016, 8, 28), bright)
+  lip.position.set(0, y, tail + 0.13)
+  const core = new Mesh(new ConeGeometry(0.075, 0.3, 16), steel)
   core.rotation.x = Math.PI / 2
-  core.position.set(0, y, tail + 0.04)
+  core.position.set(0, y, tail + 0.02)
   jet.add(pipe, intake, lip, core)
-  for (const side of [-1, 1]) jet.add(tube(steel, [side * 0.07, y + 0.07, tail - 0.3], [side * 0.12, y + 0.2, tail - 0.3], 0.012, 6))
+  for (const side of [-1, 1]) jet.add(tube(steel, [side * 0.11, y + 0.11, tail - 0.34], [side * 0.17, y + 0.27, tail - 0.34], 0.014, 6))
   for (const part of jet.children) part.castShadow = true
   ;(pipe.material as Material).side = DoubleSide
 
-  // The flame: light, not a thing — added to what is behind it, never lit, never casting.
+  // The flame: light, not a thing — added to what is behind it, never lit, never casting. A tube and not a spike:
+  // as wide as the pipe where it leaves it, swelling a little as it meets the air, then torn and bent by it, the
+  // further back the more. Seen edge-on it is thin and seen through its middle thick, as a body of burning gas is.
   const burn = uniform(0)
   const flame = new Group()
-  const length = 1.9
+  const tubeOf = (): CylinderGeometry => new CylinderGeometry(1, 1, 1, 28, 28, true)
+  // Along the flame, 0 at the pipe and 1 at its tip: the tube's own y, which lies along it.
+  const along = positionGeometry.y.add(0.5)
+  // The whole plume swings as one, slowly near the pipe and widely at the tail; over that it shivers, fast.
+  const sway = (seed: number): Node<'float'> =>
+    mx_noise_float(vec2(along.mul(2.2).sub(time.mul(6.5)), seed)).mul(0.75).add(mx_noise_float(vec2(along.mul(7).sub(time.mul(19)), seed + 9)).mul(0.25))
+  const shaped = (radius: number, length: number, swell: number, loose: number): Node<'vec3'> => {
+    const ragged = mx_noise_float(vec3(positionGeometry.x.mul(2.6), along.mul(5.5).sub(time.mul(15)), positionGeometry.z.mul(2.6))).mul(along).mul(loose * 1.6)
+    const girth = float(radius).mul(smoothstep(0, 0.2, along).mul(swell).add(1)).mul(smoothstep(0.4, 1, along).mul(0.8).oneMinus()).mul(ragged.add(1))
+    const drift = along.mul(along).mul(loose)
+    return vec3(positionGeometry.x.mul(girth).add(sway(3).mul(drift)), positionGeometry.y.mul(length), positionGeometry.z.mul(girth).add(sway(41).mul(drift)))
+  }
+  // How squarely the gas is looked through: all of it through the middle, none along its edge.
+  const through = normalView.z.abs()
   const sheath = (inner: boolean): Mesh => {
     const material = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide, fog: false })
-    // Along the flame, 0 at the pipe and 1 at its tip: the cone's own y, which lies along it.
-    const along = positionLocal.y.div(length).add(0.5).oneMinus()
-    const flicker = mx_noise_float(vec3(positionLocal.x.mul(22), positionLocal.y.mul(9).add(time.mul(34)), positionLocal.z.mul(22))).mul(0.5).add(0.5)
+    const length = inner ? 1.25 : 2.3
+    material.positionNode = inner ? shaped(bore * 0.62, length, 0.1, 0.1) : shaped(bore * 1.02, length, 0.45, 0.34)
+    const streaks = mx_noise_float(vec3(positionGeometry.x.mul(5), along.mul(7).sub(time.mul(26)), positionGeometry.z.mul(5))).mul(0.5).add(0.5)
     // Diamonds: the bright knots standing in a jet faster than sound, closer together toward the tip.
     const knots = along.mul(along.mul(9).add(7)).sub(time.mul(1.5)).sin().mul(0.5).add(0.5).pow(3)
-    const fade = smoothstep(0, 0.08, along).mul(float(1).sub(smoothstep(0.55, 1, along)))
-    const hot = vec3(0.55, 0.8, 1.6)
-    const cool = vec3(0.1, 0.24, 1.25)
-    const tone = inner ? mix(vec3(1.4, 1.6, 2.2), hot, smoothstep(0, 0.5, along)).mul(knots.mul(1.4).add(0.75)) : mix(hot, cool, smoothstep(0, 0.7, along)).mul(flicker.mul(0.7).add(0.45))
-    material.colorNode = tone.mul(fade).mul(burn).mul(inner ? 2.2 : 1)
-    const mesh = new Mesh(new ConeGeometry(inner ? 0.05 : 0.1, length, 16, 12, true), material)
-    // The cone's point is the flame's tip, behind the car.
+    const fade = smoothstep(0, 0.05, along).mul(smoothstep(inner ? 0.5 : 0.42, 1, along).oneMinus())
+    // Blue where the fuel burns clean and hard, at the pipe; violet, then the orange of what is still burning as it cools.
+    const clean = vec3(0.5, 0.78, 1.7)
+    const violet = vec3(0.62, 0.3, 1.1)
+    const amber = vec3(1.5, 0.52, 0.1)
+    const tone = inner
+      ? mix(vec3(1.5, 1.7, 2.3), clean, smoothstep(0, 0.6, along)).mul(knots.mul(1.3).add(0.7))
+      : mix(mix(clean, violet, smoothstep(0.1, 0.45, along)), amber, smoothstep(0.38, 0.85, along)).mul(streaks.mul(1.1).add(0.25))
+    material.colorNode = tone.mul(fade).mul(burn).mul(through.pow(inner ? 1.2 : 1.7)).mul(inner ? 2.4 : 1.5)
+    material.mrtNode = mrt({ velocity: vec4(0, 0, 0, 0) })
+    const mesh = new Mesh(tubeOf(), material)
     mesh.rotation.x = Math.PI / 2
     mesh.position.z = length / 2
     mesh.renderOrder = 4
+    mesh.frustumCulled = false
     return mesh
   }
-  flame.add(sheath(false), sheath(true))
+  // The heat of it: the air round the flame and behind it bends what is seen through it, and shakes.
+  const haze = (): Mesh => {
+    const material = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: DoubleSide, fog: false })
+    const length = 4.2
+    material.positionNode = shaped(bore * 2.6, length, 0.9, 0.5)
+    const p = positionWorld.mul(5.5)
+    const rising = time.mul(7)
+    const bend = vec2(mx_noise_float(vec3(p.x, p.y.sub(rising), p.z)), mx_noise_float(vec3(p.x.add(31), p.y.sub(rising), p.z.add(17))))
+    const strength = smoothstep(0, 0.08, along).mul(smoothstep(0.3, 1, along).oneMinus()).mul(through.pow(2)).mul(burn)
+    material.colorNode = viewportSharedTexture(screenUV.add(bend.mul(strength).mul(0.012))).rgb
+    material.opacityNode = smoothstep(0.02, 0.2, strength)
+    material.mrtNode = mrt({ velocity: vec4(0, 0, 0, 0) })
+    const mesh = new Mesh(tubeOf(), material)
+    mesh.rotation.x = Math.PI / 2
+    mesh.position.z = length / 2 - 0.15
+    mesh.renderOrder = 3
+    mesh.frustumCulled = false
+    return mesh
+  }
+  flame.add(haze(), sheath(false), sheath(true))
   flame.position.set(0, y, tail + 0.1)
   flame.visible = false
   jet.add(flame)
@@ -240,5 +280,5 @@ export function buildFittings(spec: CarSpec, grime: MaterialSet): Fittings {
     }),
   }
 
-  return { bar, chains, jet, flame, burn, nozzle: [0, y, tail + 0.14], body }
+  return { bar, chains, jet, flame, burn, nozzle: [0, y, tail + 0.16], body }
 }

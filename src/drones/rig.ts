@@ -96,6 +96,9 @@ function hauler(): Kit {
   return kit
 }
 
+/** How far off a drone of ordinary size is still drawn, metres. */
+const SEEN = 900
+
 /** Draws the whole fleet: one instanced mesh per material per kind of drone, however many there are. */
 export class FleetRig {
   private readonly sets = new Map<DroneKind, { meshes: InstancedMesh[]; discs: InstancedMesh | null; drones: Drone[] }>()
@@ -108,7 +111,7 @@ export class FleetRig {
   private readonly turn = new Quaternion()
   private readonly lean = new Euler(0, 0, 0, 'YXZ')
   private readonly at = new Vector3()
-  private readonly one = new Vector3(1, 1, 1)
+  private readonly size = new Vector3(1, 1, 1)
 
   constructor(scene: Scene, fleet: Fleet, grime: MaterialSet) {
     const hull = worn(0x4a5148, grime, 0.6, 0.35, 0.8)
@@ -167,21 +170,32 @@ export class FleetRig {
    * turns; one that has stopped shows its blades. `night` 0..1 and where the car is decide the
    * searchlight: after dark the scout that is watching the car lights it.
    */
-  update(night = 0, car: { x: number; y: number; z: number } | null = null): void {
+  update(night = 0, car: { x: number; y: number; z: number } | null = null, eye: { x: number; y: number; z: number } | null = null): void {
     let watcher: Drone | null = null
     for (const { meshes, discs, drones } of this.sets.values()) {
-      drones.forEach((d, i) => {
+      // Only those near enough to be more than a speck are drawn at all: the rest of the fleet is somewhere over
+      // the map, and every one of them drawn is its whole model again, in the picture and in every shadow.
+      let shown = 0
+      for (const d of drones) {
         const s = d.state
+        if (d.mode === 'inspect' && d.kind === 'scout' && !watcher) watcher = d
+        if (eye && Math.hypot(s.x - eye.x, s.y - eye.y, s.z - eye.z) > SEEN * Math.max(1, d.scale)) continue
         // Nose down when pushing forward, leaning into the turn; the model faces −z as built.
         this.lean.set(-s.pitch, -s.yaw, -s.roll)
         this.turn.setFromEuler(this.lean)
-        this.matrix.compose(this.at.set(s.x, s.y, s.z), this.turn, this.one)
-        for (const mesh of meshes) mesh.setMatrixAt(i, this.matrix)
-        discs?.setMatrixAt(i, d.power > 0.3 ? this.matrix : this.gone)
-        if (d.mode === 'inspect' && d.kind === 'scout' && !watcher) watcher = d
-      })
-      for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true
-      if (discs) discs.instanceMatrix.needsUpdate = true
+        this.matrix.compose(this.at.set(s.x, s.y, s.z), this.turn, this.size.setScalar(d.scale))
+        for (const mesh of meshes) mesh.setMatrixAt(shown, this.matrix)
+        discs?.setMatrixAt(shown, d.power > 0.3 ? this.matrix : this.gone)
+        shown++
+      }
+      for (const mesh of meshes) {
+        mesh.count = shown
+        mesh.instanceMatrix.needsUpdate = true
+      }
+      if (discs) {
+        discs.count = shown
+        discs.instanceMatrix.needsUpdate = true
+      }
     }
     const lit = watcher !== null && car !== null && night > 0.35
     this.cone.visible = lit

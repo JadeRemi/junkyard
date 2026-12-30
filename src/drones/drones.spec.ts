@@ -317,3 +317,43 @@ it('turns the drones near a place against the car for a time, and lets them be b
   expect(fleet.provoke(car.x, car.z, 30, 5)).toBe(0)
 })
 
+
+it('flies swarms of drones of several sizes round their rounds, each holding to the one that leads', () => {
+  const fleet = new Fleet(world, 0, 0, 6)
+  expect(fleet.swarms.length).toBeGreaterThanOrEqual(5)
+  const starts = fleet.swarms.map((s) => ({ x: s.members[0].state.x, z: s.members[0].state.z }))
+  for (const swarm of fleet.swarms) {
+    const sizes = swarm.members.map((d) => d.spec.size)
+    expect(swarm.members.length).toBeGreaterThanOrEqual(5)
+    expect(Math.max(...sizes) / Math.min(...sizes)).toBeGreaterThan(1.4)
+    expect(swarm.round.length).toBeGreaterThanOrEqual(2)
+  }
+  const dt = 1 / 30
+  let lowest = Infinity
+  for (let step = 0; step < 150 * 30; step++) {
+    fleet.update(dt, null)
+    if (step % 30 === 0) for (const d of fleet.drones) lowest = Math.min(lowest, d.state.y - nav.ground(d.state.x, d.state.z))
+  }
+  fleet.swarms.forEach((swarm, k) => {
+    const lead = swarm.members[0]
+    // It has gone somewhere, and taken the others with it.
+    expect(Math.hypot(lead.state.x - starts[k].x, lead.state.z - starts[k].z)).toBeGreaterThan(300)
+    for (const d of swarm.members) expect(Math.hypot(d.state.x - lead.state.x, d.state.y - lead.state.y, d.state.z - lead.state.z)).toBeLessThan(90)
+    expect(swarm.members.every((d) => d.alive)).toBe(true)
+  })
+  expect(lowest).toBeGreaterThan(1)
+})
+
+it('turns a whole swarm on the car when one of it is shot at, and has the next lead when the first is lost', () => {
+  const fleet = new Fleet(world, 0, 0, 1)
+  const swarm = fleet.swarms[0]
+  expect(swarm.members.every((d) => d.faction === 'neutral')).toBe(true)
+  fleet.hurt(swarm.members[2], 900, false, { x: 0, y: 0, z: 0 })
+  expect(swarm.members.filter((d) => d.mode === 'attack').length).toBeGreaterThanOrEqual(swarm.members.length - 1)
+  const lone = new Fleet(world, 0, 0, 1)
+  const flock = lone.swarms[0]
+  lone.scorch(flock.members[0], 1e6, { x: 0, y: 0, z: 0 })
+  for (let step = 0; step < 20 * 30; step++) lone.update(1 / 30, null)
+  expect(flock.members[1].mode).toBe('patrol')
+  expect(flock.members.slice(2).every((d) => d.mode === 'escort')).toBe(true)
+})

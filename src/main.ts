@@ -9,6 +9,7 @@ import { number, Settings } from './core/settings'
 import { generateInBackground } from './game/generate'
 import { OPTIONS } from './game/options'
 import { Lab, LAB_DEFAULTS, type LabState } from './lab/lab'
+import { BootLog } from './ui/bootlog'
 import { breathe, Loading } from './ui/loading'
 import { MapScreen } from './ui/map'
 import { drawMap } from './ui/mapdraw'
@@ -127,6 +128,8 @@ const canvas = document.getElementById('scene') as HTMLCanvasElement
 const panel = document.getElementById('panel') as HTMLElement
 const status = document.getElementById('status') as HTMLElement
 const loading = new Loading(PARAMS.seed)
+const bootlog = new BootLog(PARAMS.bootlog)
+loading.onStage = (stage) => bootlog.note(stage)
 const problems = new Problems(document.body)
 problems.watch()
 
@@ -141,6 +144,9 @@ async function boot(): Promise<void> {
   const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
   const adapter = PARAMS.forceWebGL || !gpu ? null : await gpu.requestAdapter().catch(() => null)
   surfaceDetail.level = !adapter || asked === 'low' ? 'lean' : 'full'
+  const card = (adapter as { info?: { vendor?: string; architecture?: string; device?: string; description?: string } } | null)?.info
+  bootlog.fact('graphics', adapter ? `WebGPU · ${[card?.vendor, card?.architecture, card?.device, card?.description].filter(Boolean).join(' · ') || 'card not named'}` : 'WebGL (no WebGPU adapter)')
+  bootlog.fact('quality', asked)
   const lab = await Lab.create(canvas, world, async (stage, share) => {
     loading.set(stage, 0.12 + share * 0.68)
     await breathe()
@@ -429,7 +435,8 @@ async function boot(): Promise<void> {
       fogWritten = fog.version
       store?.setItem(fogKept, fog.save())
     }
-    minimap.update(at.x, at.z, at.heading, lab.telemetry.speed, dt, lab.drones())
+    // What flies over ground not yet seen is not on the map either: the fog covers what is in it.
+    minimap.update(at.x, at.z, at.heading, lab.telemetry.speed, dt, options.values.fog ? lab.drones().filter((d) => fog.known(d.x, d.z)) : lab.drones())
   }
 
   window.__junkyard = {
@@ -642,6 +649,7 @@ async function boot(): Promise<void> {
   title.show()
   refresh()
   loading.done()
+  bootlog.finish()
 }
 
 boot().catch((error: unknown) => {

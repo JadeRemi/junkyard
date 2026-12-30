@@ -351,10 +351,11 @@ function rim(radius: number, width: number, metal: Material, dark: Material, sid
 }
 
 /**
- * Room left over a tyre at rest, metres. The suspension has 8 cm to its bump stop and goes a little past it on a
- * hard landing: with less room than that the tyre came up through the arch on every bump.
+ * Room left over a tyre at rest, metres: close enough that the arch sits on the wheel and does not stand off it.
+ * The suspension can go further than this on a hard landing; the wheel that is drawn stops just short of the
+ * arch — see `axle` on the body — so the tyre never comes up through it.
  */
-export const WELL = 0.105
+export const WELL = 0.068
 
 /**
  * An arch over a wheel: one rolled lip following the top of the tyre from just above the sill on one side to
@@ -402,6 +403,8 @@ export interface CarBody {
   floor: number
   /** Where the roof mount sits, in the car's frame. */
   mount: [number, number, number]
+  /** How high a wheel's middle may be drawn in the car's frame before its tyre would meet the arch. */
+  axle: number
 }
 
 /**
@@ -590,5 +593,5 @@ export function buildBody(spec: CarSpec, grime: MaterialSet, tyreRubber?: Materi
   }
   far.traverse((o) => (o.castShadow = true))
   far.visible = false
-  return { group, far, wheels, headlamps, tails, beams, exhausts, interior, shell: shellMesh, cabin: cabinMesh, loose, belt: shape.belt, floor: shape.floor, mount: [0, top + 0.055, 0.45] }
+  return { group, far, wheels, headlamps, tails, beams, exhausts, interior, shell: shellMesh, cabin: cabinMesh, loose, belt: shape.belt, floor: shape.floor, mount: [0, top + 0.055, 0.45], axle: bottom + spec.wheelRadius + WELL - 0.012 }
 }

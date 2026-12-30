@@ -172,7 +172,7 @@ export function buildGreebles(hull: Hull, f: Finishes, axles: number[], track: n
     kit.box(f.composite, 0.03, 0.09, 0.12, out(1.72, 0.008), hull.belt - 0.13, 1.72)
     // Round each arch: a fastener per block, and a mud flap behind the tyre.
     for (const axle of axles) {
-      const r = radius + 0.135
+      const r = radius + 0.098
       for (let i = 0; i < 9; i++) {
         const a = Math.PI * (0.1 + (i / 8) * 0.8)
         kit.rod(f.metal, 0.009, 0.012, side * (hull.half + 0.035), hull.floor + 0.02 + radius - 0.16 + Math.sin(a) * r, axle + Math.cos(a) * r, 'x', 6)

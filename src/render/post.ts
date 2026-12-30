@@ -30,6 +30,7 @@ export class Post {
 
   private glow!: ReturnType<typeof bloom>
   private pipeline!: RenderPipeline
+  private drawn!: ReturnType<typeof pass>
   private built: PostOptions = { temporal: false, reflections: false }
 
   constructor(
@@ -51,6 +52,7 @@ export class Post {
     this.built = { ...options }
     const { scene, camera } = this
     const scenePass = pass(scene, camera)
+    this.drawn = scenePass
     // With reflections every surface also records which way it faces and how polished it is.
     scenePass.setMRT(options.reflections ? mrt({ output, velocity, facing: packNormalToRGB(normalView), finish: vec4(metalness, roughness, 0, 1) }) : mrt({ output, velocity }))
     const drawn = scenePass.getTextureNode('output')
@@ -122,6 +124,21 @@ export class Post {
     this.colourfulness.value = ambience.saturation
     this.bloomAsked = ambience.bloom
     this.glow.strength.value = ambience.bloom
+  }
+
+  /**
+   * Has every shader the scene needs made ready without holding the page up for it: the browser builds them
+   * aside and says when each is done. `report` hears how many are done of how many.
+   */
+  async compile(report: (done: number, of: number) => void): Promise<void> {
+    const renderer = this.renderer
+    const plain = renderer.compileAsync.bind(renderer)
+    renderer.compileAsync = (scene, camera, target = null) => plain(scene, camera, target, (event: ProgressEvent) => report(event.loaded, event.total))
+    try {
+      await this.drawn.compileAsync(renderer)
+    } finally {
+      renderer.compileAsync = plain
+    }
   }
 
   render(): void {

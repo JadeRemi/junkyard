@@ -343,6 +343,36 @@ it('leaps: squats, leaves the ground level, clears two metres and comes down on 
   expect(Math.acos(Math.min(1, 1 - 2 * (q.x * q.x + q.z * q.z)))).toBeLessThan(0.25)
 })
 
+it('settles sooner after a drop with the handbrake held, and is not pulled down by it in the air', async () => {
+  const dropped = async (handbrake: boolean): Promise<{ swing: number; fall: number }> => {
+    const { car, run } = await rig()
+    const rest = car.body.translation().y
+    const at = car.body.translation()
+    car.body.setTranslation({ x: at.x, y: rest + 1.1, z: at.z }, true)
+    car.body.setLinvel({ x: 0, y: 0, z: 0 }, true)
+    const asked = { ...IDLE, handbrake }
+    // How far it has fallen after a quarter of a second, nothing under it yet.
+    run(0.25, () => asked)
+    const fall = rest + 1.1 - car.body.translation().y
+    let touched = false
+    let swing = 0
+    let last = car.body.translation().y
+    run(3, () => {
+      const y = car.body.translation().y
+      if (y < rest + 0.02) touched = true
+      if (touched) swing += Math.abs(y - last)
+      last = y
+      return asked
+    })
+    return { swing, fall }
+  }
+  const free = await dropped(false)
+  const held = await dropped(true)
+  figures['drop'] = `moves ${(free.swing * 100).toFixed(0)} cm up and down after landing, ${(held.swing * 100).toFixed(0)} cm with the handbrake held`
+  expect(held.swing).toBeLessThan(free.swing * 0.8)
+  expect(Math.abs(held.fall - free.fall)).toBeLessThan(0.005)
+})
+
 it('climbs loose ground on chains that the bare tyre spins on, and gives a little away on tarmac', async () => {
   // A slope of 65 %: more than earth holds a bare tyre on, less than it holds a chained one.
   const angle = Math.atan(0.65)

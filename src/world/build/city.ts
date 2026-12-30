@@ -99,7 +99,18 @@ export const MEGAS = 3
 /** A footbridge's walkway is this far above the road it crosses, this thick and this wide, metres; and how much of the city must be round the place for there to be one. */
 export const FOOTBRIDGE = { clear: 6.4, thick: 0.5, wide: 3.2, city: 0.18 }
 
-export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: CitySolid[]; loose: LooseProp[]; lots: number[]; crossings: StreetCrossing[]; bridges: Footbridge[]; megas: Mega[]; green: number[] } {
+export type City = { chunks: CityChunk[]; solids: CitySolid[]; loose: LooseProp[]; lots: number[]; crossings: StreetCrossing[]; bridges: Footbridge[]; megas: Mega[]; green: number[] }
+
+/** The whole city at once. */
+export function buildCity(world: WorldData): City {
+  const steps = cityInSteps(world)
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+/** The city built a street at a time, saying after each how far along it is, so whoever asks can do something else between. */
+export function* cityInSteps(world: WorldData): Generator<number, City> {
   const solids: CitySolid[] = []
   /** One footprint a building: centre x and z, half depth, half frontage, turn, height of its top — `LOT` numbers each. */
   const lots: number[] = []
@@ -280,7 +291,7 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
     const len = Math.hypot(tx, tz) || 1
     return { x: street.x[i] + tx * t, z: street.z[i] + tz * t, tx: tx / len, tz: tz / len }
   }
-  world.streets.forEach((street, index) => {
+  for (const [index, street] of world.streets.entries()) {
     const length = (street.count - 1) * street.spacing
     const from = ramped.has(`${index}:0`) ? RAMP_CLEAR : 10
     const to = length - (ramped.has(`${index}:1`) ? RAMP_CLEAR : 10)
@@ -364,12 +375,22 @@ export function buildCity(world: WorldData): { chunks: CityChunk[]; solids: City
             chunk.far.addTurned(cx, base + tall / 2, cz, whole(d2), tall, whole(f2), yaw)
             lots.push(cx, cz, d2 / 2, f2 / 2, yaw, base + tall)
             solids.push({ x: cx, y: base + 8, z: cz, hx: d2 / 2, hy: 8, hz: f2 / 2, yaw })
+            // And whatever of it stands outside that block: the columns of a canopy, a pier, a fin.
+            const c = Math.cos(yaw)
+            const sn = Math.sin(yaw)
+            for (const f of made.footings) {
+              if (f.x0 >= -d2 / 2 - 0.05 && f.x1 <= d2 / 2 + 0.05 && f.z0 >= -f2 / 2 - 0.05 && f.z1 <= f2 / 2 + 0.05) continue
+              const lx = (f.x0 + f.x1) / 2
+              const lz = (f.z0 + f.z1) / 2
+              solids.push({ x: cx + lx * c + lz * sn, y: base + (f.y0 + f.y1) / 2, z: cz - lx * sn + lz * c, hx: (f.x1 - f.x0) / 2, hy: (f.y1 - f.y0) / 2, hz: (f.z1 - f.z0) / 2, yaw })
+            }
           } else mass(cx, cz, ux, uz, d2, f2, height, rng() < 0.7 ? 'facade' : 'panel', floor)
         }
         s += front + 5 + rng() * 12
       }
     }
-  })
+    yield (index + 1) / world.streets.length
+  }
 
   // Pavements either side of every street, a low kerb above the tarmac, broken where another street crosses.
   const HASH = 24

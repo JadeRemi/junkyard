@@ -5,7 +5,7 @@ import { cragMaterial, sheerStone } from '../render/materials/stone'
 import { mossy, roadMaterial, surfaceDetail, surfaceMaterial } from '../render/materials/surface'
 import { BoxSoup, joinArrays, type MeshArrays } from '../world/build/boxes'
 import { MODULE, SKINS } from '../world/build/building'
-import { backBuilding, buildCity, LOT } from '../world/build/city'
+import { backBuilding, cityInSteps, LOT } from '../world/build/city'
 import { buildGround, buildLane, buildRoad, openingsFor, type LaneJoin } from '../world/build/road'
 import { buildSites, PROP_SKINS } from '../world/build/sites'
 import { buildWater } from '../world/build/water'
@@ -464,7 +464,17 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
   // The inside of a building seen through a hole in its wall: dark, and nothing more.
   const hollow = hollowMaterial()
   const skins = new Map<(typeof SKINS)[number], Material>(SKINS.map((skin) => [skin, skin === 'growth' ? growth : skin === 'hollow' ? hollow : surfaceMaterial(materials.set(skin), skin === 'panel' ? { modules: 2, overlay: moss } : skin === 'facade' ? { modules: 2, depth: 0.26 } : skin === 'board' ? { strips: BOARDS, overlay: moss } : skin === 'cast' ? { scatter: true, scatterBy: [0.37, 0.5], overlay: moss } : { overlay: moss })]))
-  const city = buildCity(world)
+  const steps = cityInSteps(world)
+  let step = steps.next()
+  let paused = performance.now()
+  while (!step.done) {
+    if (performance.now() - paused > 40) {
+      await progress('City', 0.45 + step.value * 0.14)
+      paused = performance.now()
+    }
+    step = steps.next()
+  }
+  const city = step.value
   const chunks = city.chunks
   const emptySoup = new BoxSoup()
   const emptySoups = Object.fromEntries(SKINS.map((skin) => [skin, emptySoup])) as Record<(typeof SKINS)[number], BoxSoup>
@@ -566,7 +576,10 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
   const creeperLeaf = scrubMaterial({ ...creeper, wind: 0.07 })
   let leaves = 0
   for (let c = 0; c < chunks.length; c++) {
-    if (c % 3 === 0) await progress('City', 0.45 + (c / chunks.length) * 0.3)
+    if (performance.now() - paused > 40) {
+      await progress('City', 0.59 + (c / chunks.length) * 0.16)
+      paused = performance.now()
+    }
     const near: Mesh[] = []
     for (const skin of SKINS) {
       const arrays = chunks[c].parts[skin].empty ? null : chunks[c].parts[skin].arrays()
@@ -584,8 +597,15 @@ export async function buildWorldScene(world: WorldData, materials: Materials, ph
     chunks[c].backLots = []
     const leafy: Array<{ x: number; z: number; mesh: Mesh }> = []
     for (const held of chunks[c].leaves.values()) {
-      const mesh = add(held.soup.arrays(), creeperLeaf, false, false)
-      if (!mesh) continue
+      if (held.soup.empty) continue
+      const packed = held.soup.packed()
+      const g = new BufferGeometry()
+      g.setAttribute('position', new BufferAttribute(packed.positions, 3))
+      g.setAttribute('normal', new BufferAttribute(packed.normals, 4, true))
+      g.setAttribute('color', new BufferAttribute(packed.colors, 4, true))
+      const mesh = new Mesh(g, creeperLeaf)
+      mesh.receiveShadow = true
+      group.add(mesh)
       leaves += held.soup.triangles / 2
       leafy.push({ x: held.x, z: held.z, mesh })
     }

@@ -391,6 +391,7 @@ export class Lab {
       lab.stop()
       lab.onDeviceLost(`${info.api}: ${info.message}`)
     }
+    await lab.materials.compile((done, of) => progress(`Materials — ${done} of ${of}`, 0.05 + (done / of) * 0.08)).catch((error: unknown) => console.warn('Tile shaders could not be made ready ahead of time', error))
     lab.materials.bake(lab.state.age, lab.state.damage, lab.state.seed)
     lab.bakeDue = false
     await progress('Materials', 0.14)
@@ -418,7 +419,7 @@ export class Lab {
     await progress('Models', 0.94)
     lab.carRig.mountTurret(await loadTurret(`${import.meta.env.BASE_URL}models/turret.glb`), lab.materials.set('grime'))
     await progress('Drones', 0.95)
-    lab.fleet = new Fleet(level)
+    lab.fleet = new Fleet(level, 26, 10, 7)
     lab.fleetRig = new FleetRig(lab.scene, lab.fleet, lab.materials.set('grime'))
     lab.arrive()
     await progress('Light', 0.97)
@@ -653,10 +654,9 @@ export class Lab {
    * not the title. Rain, smoke and rubber are shown once here too, so their first real use is not
    * a hitch either. Resolves when several frames in a row have been quick, or after a limit.
    */
-  warm(report: (stage: string, share: number) => void = () => {}): Promise<void> {
+  async warm(report: (stage: string, share: number) => void = () => {}): Promise<void> {
     // What is out of view is brought in a part at a time, so the work is spread over frames that can each say how far it has got.
     const parts = 8
-    this.priming = parts + 4
     this.levelScene.scatter.prime(this.camera.position, this.car.body.translation())
     // Every place and everything in it is drawn for those few frames, in view or not, so that no
     // material is first met — and its shaders built — in the middle of a drive.
@@ -667,18 +667,33 @@ export class Lab {
     this.scene.traverse((o) => {
       if (o.frustumCulled) culled.push(o)
     })
+    // First the shaders, built aside by the browser while the page stays awake: on some machines each takes seconds,
+    // and asked for in the ordinary way they would hold the whole window still until the last was done.
+    const samples = this.levelScene.city.samples()
+    // The sky's light is part of every surface's shader: without it here each would be built a second time when first drawn.
+    if (this.environment === null) {
+      this.environment = this.pmrem.fromScene(this.ambientScene, 0, 0.1, 100, {})
+      this.scene.environment = this.environment.texture
+    }
+    for (const o of culled) o.frustumCulled = false
+    for (const o of samples) o.visible = true
+    const began = performance.now()
+    const seconds = (): string => `${((performance.now() - began) / 1000).toFixed(1)} s`
+    report('Shaders', 0)
+    await this.post.compile((done, of) => report(`Shaders — ${done} of ${of} · ${seconds()}`, (done / Math.max(1, of)) * 0.7)).catch((error: unknown) => console.warn('Shaders could not be made ready ahead of time', error))
+    for (const o of samples) o.visible = false
+    for (const o of culled) o.frustumCulled = true
+    this.priming = parts + 4
     this.unprime = () => {
       groups.forEach((g, i) => (g.visible = shown[i]))
       for (const o of culled) o.frustumCulled = true
     }
     this.start()
     return new Promise((resolve) => {
-      const began = performance.now()
       let quick = 0
       const before = this.onFrame
       let part = 0
-      const seconds = (): string => `${((performance.now() - began) / 1000).toFixed(1)} s`
-      report(`Shaders — what is in view · ${culled.length} things to go`, 0)
+      const started = performance.now()
       this.onFrame = (dt) => {
         before(dt)
         if (part < parts) {
@@ -686,12 +701,12 @@ export class Lab {
           const to = Math.floor((culled.length * (part + 1)) / parts)
           for (let k = from; k < to; k++) culled[k].frustumCulled = false
           part++
-          report(`Shaders — part ${part} of ${parts} · ${seconds()}`, (part / parts) * 0.8)
+          report(`Meshes — part ${part} of ${parts} · ${seconds()}`, 0.7 + (part / parts) * 0.2)
           return
         }
         quick = dt < 0.12 ? quick + 1 : 0
-        report(`First frames — ${Math.round(dt * 1000)} ms a frame · ${seconds()}`, 0.8 + Math.min(1, quick / 5) * 0.2)
-        if ((this.frame > parts + 6 && quick >= 5) || performance.now() - began > 20_000) {
+        report(`First frames — ${Math.round(dt * 1000)} ms a frame · ${seconds()}`, 0.9 + Math.min(1, quick / 5) * 0.1)
+        if ((this.frame > parts + 6 && quick >= 5) || performance.now() - started > 20_000) {
           this.onFrame = before
           resolve()
         }
@@ -775,7 +790,7 @@ export class Lab {
     const road = wetted(DRY_ASPHALT, this.wetness, this.puddles, true)
     const sand = this.sandUnderCar()
     this.car.surface = { grip: road.grip * (1 - 0.32 * sand), rollingResistance: road.rollingResistance * (1 + 2.5 * sand) }
-    this.fleetRig.update(this.night, this.state.location === 'world' ? this.car.body.translation() : null)
+    this.fleetRig.update(this.night, this.state.location === 'world' ? this.car.body.translation() : null, this.priming > 0 ? null : this.camera.position)
     if (this.bakeDue) {
       this.bakeDue = false
       this.materials.bake(this.state.age, this.state.damage, this.state.seed)
